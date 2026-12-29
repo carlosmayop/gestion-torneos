@@ -4,12 +4,13 @@
 // vez que lo vimos; si dos dispositivos cambian el mismo torneo por separado, se conservan las dos versiones.
 const $=s=>document.querySelector(s),tm=window.tm,config=window.FIREBASE_CONFIG;
 const META_KEY='tm_sync_v1',PUSH_DELAY=800,RETRY_DELAY=30000;
-let cloud=null,user=null,remote=null,stopWatch=null,pushTimer=null,retryTimer=null,queue=Promise.resolve(),shareId=null;
+let cloud=null,user=null,remote=null,stopWatch=null,pushTimer=null,retryTimer=null,queue=Promise.resolve(),shareId=null,loggingIn=false,forget=null;
 
 // ---- Estado guardado ----
 // items[id]={rev,hash,seen,shared,old:[revisiones anteriores],sent:[{rev,hash} enviadas sin confirmar]}; deleted[id]=rev
-const readMeta=()=>{try{const m=JSON.parse(localStorage.getItem(META_KEY));return {items:m?.items||{},deleted:m?.deleted||{}}}catch{return {items:{},deleted:{}}}};
-const writeMeta=m=>localStorage.setItem(META_KEY,JSON.stringify(m));
+const metaKey=()=>`${META_KEY}:${tm.account()}`;
+const readMeta=()=>{try{const m=JSON.parse(localStorage.getItem(metaKey()));return {items:m?.items||{},deleted:m?.deleted||{}}}catch{return {items:{},deleted:{}}}};
+const writeMeta=m=>{if(tm.account())localStorage.setItem(metaKey(),JSON.stringify(m))};
 const newId=()=>crypto.randomUUID().replaceAll('-','').slice(0,16);
 function hash(s){let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}
  a=Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909);b=Math.imul(b^(b>>>16),2246822507)^Math.imul(a^(a>>>13),3266489909);return (b>>>0).toString(36)+(a>>>0).toString(36)+s.length}
@@ -20,6 +21,17 @@ function enqueue(work){
 }
 
 // ---- Nube -> dispositivo ----
+// Los torneos subidos por la versión anterior no tienen propietario y no aparecen en la consulta por cuenta.
+// Antes de dar por borrado uno que falta, se comprueba y, si es de ese tipo, se le pone.
+async function claimMissing(){
+ if(!remote||!user)return;
+ const meta=readMeta(),owner=user.uid;
+ for(const id of [...Object.keys(meta.items),...Object.keys(meta.deleted)]){
+  if(remote.has(id))continue;let claimed=null;
+  await cloud.update(id,r=>{claimed=r&&!r.owner?{...r,owner}:null;return claimed&&{set:claimed}});
+  if(claimed)remote.set(id,claimed);
+ }
+}
 function reconcile(){
  if(!remote||!user)return;
  const meta=readMeta(),items=meta.items,list=[...tm.get()],copies=[];
@@ -73,7 +85,8 @@ async function push(){
   let shared=false,conflict=false,missing=false;
   await cloud.update(t.id,r=>{
    conflict=(r?.rev??null)!==(base?.rev??null);missing=!r;shared=!!r?.shared;
-   return conflict?null:{set:{json,rev,shared,updated:Date.now()}};
+   if(conflict)return r&&!r.owner?{set:{...r,owner:user.uid}}:null;
+   return {set:{json,rev,shared,owner:user.uid,updated:Date.now()}};
   });
   meta=readMeta();const now=meta.items[t.id];
   if(conflict){
@@ -93,7 +106,7 @@ function fail(error){
  if(error?.code==='permission-denied'){setStatus('denied');return}
  setStatus('offline');clearTimeout(retryTimer);retryTimer=setTimeout(()=>enqueue(push),RETRY_DELAY);
 }
-function onRemote(map){remote=map;enqueue(()=>{reconcile();return push()})}
+function onRemote(map){remote=map;enqueue(async()=>{await claimMissing();reconcile();await push()})}
 
 // ---- Interfaz ----
 const LABELS={local:'MODO LOCAL',out:'INICIAR SESIÓN',connecting:'CONECTANDO…',saving:'SINCRONIZANDO…',ok:'SINCRONIZADO',offline:'SIN CONEXIÓN',denied:'SIN PERMISO',viewer:'SOLO CONSULTA'};
@@ -104,22 +117,59 @@ function renderSync(){
  $('#syncLabel').textContent=LABELS[status];pill.dataset.state=status;
  $('#loginForm').hidden=!!user;$('#sessionPanel').hidden=!user;
  $('#sessionEmail').textContent=user?.email||'';
- $('#sessionStatus').textContent={ok:'Todos los torneos están sincronizados.',saving:'Subiendo cambios…',connecting:'Conectando con la nube…',offline:'Sin conexión con la nube. Puedes seguir editando: los cambios se subirán al recuperarla.',denied:'Esta cuenta no tiene permiso. Comprueba que el UID de las reglas de Firestore es el tuyo.'}[status]||'';
+ $('#sessionStatus').textContent={ok:'Todos los torneos están sincronizados.',saving:'Subiendo cambios…',connecting:'Conectando con la nube…',offline:'Sin conexión con la nube. Puedes seguir editando: los cambios se subirán al recuperarla.',denied:'La nube no permite el acceso. Comprueba que las reglas publicadas en Firestore son las de la última versión.'}[status]||'';
  $('#footerData').textContent=user?'TUS DATOS SE SINCRONIZAN ENTRE TUS DISPOSITIVOS':status==='viewer'?'TORNEO COMPARTIDO EN MODO CONSULTA':'TUS DATOS SE GUARDAN EN ESTE DISPOSITIVO';
  $('#shareBtn').hidden=!user;
  if($('#shareDialog').open)renderShare();
 }
 function notice(text){$('#noticeText').textContent=text;$('#notice').hidden=false}
 $('#noticeClose').onclick=()=>$('#notice').hidden=true;
-const LOGIN_ERRORS={'auth/invalid-credential':'El correo o la contraseña no son correctos.','auth/wrong-password':'El correo o la contraseña no son correctos.','auth/user-not-found':'El correo o la contraseña no son correctos.','auth/invalid-email':'El correo no es válido.','auth/too-many-requests':'Demasiados intentos. Espera unos minutos.','auth/network-request-failed':'No hay conexión.','auth/operation-not-allowed':'Activa el acceso con correo y contraseña en la consola de Firebase.'};
-$('#syncPill').onclick=()=>{$('#loginError').textContent='';$('#syncDialog').showModal()};
+const LOGIN_ERRORS={'auth/invalid-credential':'El correo o la contraseña no son correctos.','auth/wrong-password':'El correo o la contraseña no son correctos.','auth/user-not-found':'El correo o la contraseña no son correctos.','auth/user-disabled':'Esta cuenta está desactivada.','auth/invalid-email':'El correo no es válido.','auth/too-many-requests':'Demasiados intentos. Espera unos minutos.','auth/network-request-failed':'No hay conexión.','auth/operation-not-allowed':'Activa el acceso con correo y contraseña en la consola de Firebase.'};
+$('#syncPill').onclick=()=>{$('#loginError').textContent=$('#loginInfo').textContent='';$('#syncDialog').showModal()};
 $('#loginForm').addEventListener('submit',async e=>{
- e.preventDefault();$('#loginError').textContent='';$('#loginSubmit').disabled=true;
+ e.preventDefault();$('#loginError').textContent=$('#loginInfo').textContent='';$('#loginSubmit').disabled=true;
+ loggingIn=true;
  try{await cloud.login($('#loginEmail').value.trim(),$('#loginPassword').value);e.target.reset();$('#syncDialog').close()}
- catch(error){console.error(error);$('#loginError').textContent=LOGIN_ERRORS[error.code]||`No se ha podido iniciar sesión (${error.code||error.message}).`}
+ catch(error){loggingIn=false;console.error(error);$('#loginError').textContent=LOGIN_ERRORS[error.code]||`No se ha podido iniciar sesión (${error.code||error.message}).`}
  finally{$('#loginSubmit').disabled=false}
 });
-$('#logoutBtn').onclick=async()=>{await cloud.logout();$('#syncDialog').close()};
+$('#resetBtn').onclick=async()=>{
+ const input=$('#loginEmail'),email=input.value.trim();$('#loginError').textContent=$('#loginInfo').textContent='';
+ if(!email||!input.checkValidity()){$('#loginError').textContent='Escribe arriba tu correo y vuelve a pulsar.';input.focus();return}
+ $('#resetBtn').disabled=true;
+ try{await cloud.resetPassword(email)}
+ catch(error){if(error.code!=='auth/user-not-found'){console.error(error);$('#loginError').textContent=LOGIN_ERRORS[error.code]||`No se ha podido enviar el correo (${error.code||error.message}).`;return}}
+ finally{$('#resetBtn').disabled=false}
+ $('#loginInfo').textContent=`Si ${email} tiene cuenta, recibirá un enlace para elegir la contraseña. Mira también en el correo no deseado.`;
+};
+$('#logoutBtn').onclick=async()=>{
+ await enqueue(push);
+ const meta=readMeta(),pending=tm.get().some(t=>meta.items[t.id]?.hash!==hashOf(t))||Object.keys(meta.deleted).length;
+ if(pending&&!confirm('Hay cambios que todavía no se han subido. Se conservarán en este dispositivo y se subirán cuando vuelvas a iniciar sesión con esta cuenta. ¿Cerrar sesión?'))return;
+ forget=pending?null:user?.uid; // si todo está en la nube, no se deja copia en el dispositivo
+ await cloud.logout();$('#syncDialog').close();
+};
+
+// ---- Cuentas ----
+const stored=key=>{try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return []}};
+function enterAccount(u){
+ remote=null;user=u;
+ const interactive=loggingIn;loggingIn=false;
+ if(!u){
+  tm.useAccount(null);
+  if(forget){localStorage.removeItem(tm.storeKey(forget));localStorage.removeItem(`${META_KEY}:${forget}`);forget=null}
+  return setStatus('out');
+ }
+ const plain=tm.storeKey(null),mine=tm.storeKey(u.uid),loose=stored(plain),legacy=localStorage.getItem(META_KEY);
+ const adopt=()=>{const own=stored(mine);localStorage.setItem(mine,JSON.stringify([...own,...loose.filter(t=>!own.some(x=>x.id===t.id))]));localStorage.removeItem(plain)};
+ if(legacy){
+  // Versión anterior, con una sola cuenta: los datos del dispositivo ya eran de esta cuenta.
+  if(!localStorage.getItem(`${META_KEY}:${u.uid}`))localStorage.setItem(`${META_KEY}:${u.uid}`,legacy);
+  adopt();localStorage.removeItem(META_KEY);
+ }else if(interactive&&loose.length&&confirm(`En este dispositivo hay ${loose.length===1?'1 torneo guardado':`${loose.length} torneos guardados`} sin cuenta:\n\n${loose.map(t=>'· '+t.name).join('\n')}\n\n¿Añadirlos a la cuenta ${u.email}? Si cancelas, seguirán aquí al cerrar sesión.`))adopt();
+ tm.useAccount(u.uid);
+ setStatus(navigator.onLine?'connecting':'offline');watch(u.uid);
+}
 
 function renderShare(){
  const item=readMeta().items[shareId],shared=!!item?.shared;
@@ -147,8 +197,9 @@ $('#shareCopy').onclick=async()=>{
 };
 
 // ---- Arranque ----
-function watch(){
- stopWatch?.();stopWatch=cloud.watchAll(onRemote,error=>{stopWatch=null;fail(error);if(error?.code!=='permission-denied')setTimeout(()=>user&&!stopWatch&&watch(),RETRY_DELAY)});
+function watch(uid){
+ const same=()=>user?.uid===uid;
+ stopWatch?.();stopWatch=cloud.watchAll(uid,map=>{if(same())onRemote(map)},error=>{if(!same())return;stopWatch=null;fail(error);if(error?.code!=='permission-denied')setTimeout(()=>same()&&!stopWatch&&watch(uid),RETRY_DELAY)});
 }
 function listen(){
  window.addEventListener('tm:change',()=>{if(user)schedulePush()});
@@ -171,9 +222,7 @@ async function start(){
   return;
  }
  cloud.onUser(u=>{
-  user=u;stopWatch?.();stopWatch=null;remote=null;
-  if(!u)return setStatus('out');
-  setStatus(navigator.onLine?'connecting':'offline');watch();
+  stopWatch?.();stopWatch=null;enqueue(()=>enterAccount(u)); // en cola: antes termina lo que se esté subiendo
  });
 }
 start().catch(error=>{console.error(error);if(tm.viewId)tm.viewerMessage('No se ha podido cargar el torneo. Comprueba la conexión.');else setStatus('local')});

@@ -33,12 +33,23 @@ Los nombres de los menús de Firebase pueden variar un poco.
 2. Authentication > Sign-in method: activa "Correo electrónico/contraseña".
 3. Authentication > Users > Agregar usuario: crea tu usuario con una contraseña que no uses en otro sitio. Copia su UID.
 4. Firestore Database > Crear base de datos: edición Standard, una ubicación europea y modo de producción.
-5. Firestore Database > Reglas: pega el contenido de firestore.rules, cambia TU_UID por tu UID y publica.
+5. Firestore Database > Reglas: pega el contenido de firestore.rules, cambia ADMIN_UID por tu UID y publica.
 6. Configuración del proyecto > Tus apps > Web (</>): registra una app, sin Firebase Hosting. Copia el objeto firebaseConfig en firebase-config.js, en lugar de null.
 7. Sube todos los archivos a un repositorio de GitHub y activa Settings > Pages > Deploy from a branch > main / (root).
 8. Abre la dirección https://USUARIO.github.io/REPOSITORIO/ en cada dispositivo y pulsa INICIAR SESIÓN arriba a la derecha.
 - La apiKey de Firebase puede estar en un repositorio público: solo identifica el proyecto. El acceso lo controlan las reglas. La contraseña no se escribe en ningún archivo.
 - Los torneos guardados en otra dirección (por ejemplo, localhost) no aparecen en la nueva, porque cada dirección tiene su propio almacenamiento. Para subirlos, abre la aplicación actualizada en la dirección antigua e inicia sesión también allí.
+
+CUENTAS PARA OTRAS PERSONAS (por invitación)
+1. En Firebase, Authentication > Users > Agregar usuario: escribe el correo de la persona y una contraseña larga al azar. No hace falta que se la des.
+2. Envíale la dirección de la aplicación. Allí pulsa INICIAR SESIÓN, escribe su correo y pulsa "Primera vez o contraseña olvidada" para recibir un enlace y elegir su contraseña.
+- Cada cuenta ve y modifica solo sus torneos. No hay que cambiar las reglas al añadir personas.
+- Para quitar el acceso, inhabilita al usuario en Authentication > Users. Puede tardar hasta una hora en hacer efecto.
+- Eliminar un usuario no elimina sus torneos: se borran en Firestore > Datos > torneos (campo owner = su UID).
+- El administrador del proyecto puede ver los torneos de todas las cuentas desde la consola.
+- Mantén desactivada la creación de cuentas en Authentication > Settings > User actions.
+- Los torneos creados sin iniciar sesión se quedan en el dispositivo; al entrar, la aplicación pregunta si se añaden a la cuenta.
+- Al cerrar sesión se quita del dispositivo la copia de los torneos de la cuenta, salvo que haya cambios sin subir.
 
 SINCRONIZACIÓN: FUNCIONAMIENTO
 - Los cambios se suben solos y aparecen en directo en los demás dispositivos con la sesión iniciada.

@@ -2,10 +2,21 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /torneos/{id} {
-      // Solo tu cuenta puede listar, crear, modificar y borrar. Cambia TU_UID por tu UID.
-      allow read, write: if request.auth != null && request.auth.uid == 'TU_UID';
-      // Cualquiera con el enlace puede consultar un torneo que hayas compartido, pero no ver la lista.
+      function signedIn() { return request.auth != null; }
+      function mine() { return signedIn() && resource.data.owner == request.auth.uid; }
+      // Torneos subidos antes de que hubiera varias cuentas: no tienen propietario y son del administrador.
+      // Cambia ADMIN_UID por tu UID.
+      function oldAndAdmin() { return signedIn() && request.auth.uid == 'ADMIN_UID' && !('owner' in resource.data); }
+
+      // Cualquiera con el enlace puede consultar un torneo compartido, pero no ver ninguna lista.
       allow get: if resource.data.shared == true;
+      // Cada cuenta solo accede a sus torneos. (resource == null: comprobar si un torneo existe antes de crearlo.)
+      allow get: if signedIn() && resource == null;
+      allow get: if mine() || oldAndAdmin();
+      allow list: if mine();
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
+      allow update: if (mine() || oldAndAdmin()) && request.resource.data.owner == request.auth.uid;
+      allow delete: if mine() || oldAndAdmin();
     }
   }
 }

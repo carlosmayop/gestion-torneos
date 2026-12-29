@@ -82,16 +82,18 @@
   <dialog id="syncDialog">
     <div class="dialog-head"><div><p class="eyebrow">SINCRONIZACIÓN</p><h2>Tus dispositivos</h2></div><button type="button" class="close-btn" data-close="syncDialog">×</button></div>
     <form id="loginForm">
-      <p class="muted sync-text">Inicia sesión para tener los mismos torneos en todos tus dispositivos. Los que ya hay en este se añadirán a la nube.</p>
+      <p class="muted sync-text">Inicia sesión para tener los mismos torneos en todos tus dispositivos. Las cuentas las crea el administrador.</p>
       <label>Correo<input id="loginEmail" type="email" autocomplete="username" required></label>
       <label>Contraseña<input id="loginPassword" type="password" autocomplete="current-password" required></label>
       <p class="form-error" id="loginError" role="alert"></p>
+      <p class="label-note" id="loginInfo" role="status"></p>
+      <button type="button" class="text-btn reset-btn" id="resetBtn">Primera vez o contraseña olvidada: recibir un enlace por correo</button>
       <div class="dialog-actions"><button class="primary-btn" id="loginSubmit" type="submit">Iniciar sesión</button></div>
     </form>
     <div id="sessionPanel" hidden>
       <p class="sync-text"><b id="sessionEmail"></b></p>
       <p class="muted sync-text" id="sessionStatus"></p>
-      <p class="label-note">Al cerrar sesión, los torneos siguen guardados en este dispositivo.</p>
+      <p class="label-note">Al cerrar sesión, los torneos de esta cuenta dejan de verse en este dispositivo. Volverán al iniciar sesión.</p>
       <div class="dialog-actions"><button type="button" class="secondary-btn" id="logoutBtn">Cerrar sesión</button></div>
     </div>
   </dialog>

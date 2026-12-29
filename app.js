@@ -1,10 +1,13 @@
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const DB_KEY='tm_tournaments_v1';
+// Tournaments are stored per account; without an account they use the plain key.
+const DB_KEY='tm_tournaments_v1',ACCOUNT_KEY='tm_account_v1';
+let account=localStorage.getItem(ACCOUNT_KEY);
+const storeKey=(id=account)=>id?`${DB_KEY}:${id}`:DB_KEY;
 // Shared link (#ver=ID): read-only view of one tournament that never touches this device's data.
 const VIEW_ID=new URLSearchParams(location.hash.slice(1)).get('ver');
 let tournaments=load(), currentId=null, activeTab='overview', deferredPrompt=null;
-function load(){if(VIEW_ID)return [];try{return JSON.parse(localStorage.getItem(DB_KEY)||'[]')}catch{return []}}
-function persist(){if(VIEW_ID)return;localStorage.setItem(DB_KEY,JSON.stringify(tournaments));const s=$('#saveStatus');if(s)s.textContent='Guardado automáticamente · '+new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});window.dispatchEvent(new Event('tm:change'));}
+function load(){if(VIEW_ID)return [];try{return JSON.parse(localStorage.getItem(storeKey())||'[]')}catch{return []}}
+function persist(){if(VIEW_ID)return;localStorage.setItem(storeKey(),JSON.stringify(tournaments));const s=$('#saveStatus');if(s)s.textContent='Guardado automáticamente · '+new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});window.dispatchEvent(new Event('tm:change'));}
 function uid(){return Math.random().toString(36).slice(2,10)}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function current(){return tournaments.find(t=>t.id===currentId)}
@@ -370,17 +373,28 @@ if('serviceWorker'in navigator && location.protocol.startsWith('http'))window.ad
 window.tm={
  viewId:VIEW_ID,get:()=>tournaments,currentId:()=>currentId,
  // Replaces the tournaments with the ones received from the cloud or from another tab.
- replace(list){localStorage.setItem(DB_KEY,JSON.stringify(list));refresh(list)},
- showShared(t){tournaments=[t];$('#viewerMessage').hidden=true;if(currentId)renderTournament();else showTournament(t.id)},
+ replace(list){localStorage.setItem(storeKey(),JSON.stringify(list));refresh(list)},
+ account:()=>account,storeKey,
+ // Shows the tournaments of an account (null: the ones saved without an account).
+ useAccount(id){account=id;if(id)localStorage.setItem(ACCOUNT_KEY,id);else localStorage.removeItem(ACCOUNT_KEY);refresh(load())},
+ showShared(t){if(!isSafeShared(t))return tm.viewerMessage('No se puede mostrar este torneo.');tournaments=[t];$('#viewerMessage').hidden=true;if(currentId)renderTournament();else showTournament(t.id)},
  viewerMessage(text){currentId=null;$('#tournamentView').hidden=true;$('#viewerMessage').textContent=text;$('#viewerMessage').hidden=false}
 };
+// A shared tournament is written by someone else: names are escaped when shown, and any other
+// text (ids, modes, criteria) must be a plain identifier so that it cannot inject HTML.
+function isSafeShared(value,key=''){
+ if(typeof value==='string')return ['name','roundName','teams'].includes(key)||/^[\w-]*$/.test(value);
+ if(Array.isArray(value))return value.every(x=>isSafeShared(x,key));
+ if(value&&typeof value==='object')return Object.entries(value).every(([k,x])=>isSafeShared(x,k));
+ return true;
+}
 function refresh(list){
  const before=JSON.stringify(current());tournaments=list;
  if(!currentId)return renderHome();
  if(!current()){$$('dialog[open]').forEach(d=>d.close());return showHome()}
  if(JSON.stringify(current())!==before)renderTournament();
 }
-window.addEventListener('storage',e=>{if(e.key===DB_KEY&&!VIEW_ID)refresh(load())});
+window.addEventListener('storage',e=>{if(e.key===storeKey()&&!VIEW_ID)refresh(load())});
 window.addEventListener('hashchange',()=>{if(new URLSearchParams(location.hash.slice(1)).get('ver')!==VIEW_ID)location.reload()});
 if(VIEW_ID){document.body.classList.add('viewer');$('#homeView').hidden=true;tm.viewerMessage('Cargando torneo…')}
 else renderHome();
