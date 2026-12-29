@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101512">
+  <meta name="description" content="Organiza torneos, grupos, jornadas y eliminatorias sin conexión.">
+  <title>Tournament Manager</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="Tournament Manager inicio"><span class="brand-mark">T</span><span>TOURNAMENT<span class="accent"> MANAGER</span></span></a>
+    <div class="top-actions"><button class="offline-pill" id="syncPill" disabled><i></i> <span id="syncLabel">MODO LOCAL</span></button><button class="icon-btn" id="installBtn" hidden title="Instalar aplicación">↓</button></div>
+  </header>
+  <main class="shell">
+    <section class="hero">
+      <div><p class="eyebrow">CENTRO DE COMPETICIONES</p><h1>Tu torneo.<br><span class="accent">Tus reglas.</span></h1><p class="muted">Organiza equipos, jornadas, resultados y fases finales desde un solo lugar.</p></div>
+      <div class="hero-ball">⚽</div>
+    </section>
+    <div id="viewerMessage" class="result-empty" hidden></div>
+    <section id="homeView">
+      <div class="section-head"><div><p class="eyebrow">ESPACIO DE TRABAJO</p><h2>Mis torneos</h2></div><button class="primary-btn" id="newTournamentBtn">＋ Nuevo torneo</button></div>
+      <div id="tournamentList" class="tournament-grid"></div>
+      <div id="emptyState" class="empty-state"><div class="empty-icon">🏆</div><h3>Tu próximo torneo empieza aquí</h3><p class="muted">Crea una competición para generar grupos, partidos y clasificaciones automáticamente.</p><button class="primary-btn" id="emptyCreateBtn">Crear primer torneo</button></div>
+    </section>
+    <section id="tournamentView" hidden>
+      <div class="back-row"><button class="text-btn" id="backBtn">← Todos los torneos</button><span class="save-status" id="saveStatus">Guardado automáticamente</span></div>
+      <div class="tournament-heading"><div><p class="eyebrow" id="tournamentMeta">COMPETICIÓN</p><h2 id="tournamentTitle"></h2></div><div class="heading-actions"><button class="secondary-btn" id="shareBtn" hidden>Compartir</button><button class="danger-ghost" id="deleteTournamentBtn">Eliminar</button></div></div>
+      <nav class="tabs" aria-label="Secciones del torneo">
+        <button class="tab active" data-tab="overview">Resumen</button><button class="tab" data-tab="matches">Partidos</button><button class="tab" data-tab="table">Clasificación</button><button class="tab" data-tab="knockout">Eliminatorias</button><button class="tab" data-tab="results">Resultados</button>
+      </nav>
+      <div id="tabContent"></div>
+    </section>
+  </main>
+  <footer>TOURNAMENT MANAGER <span>·</span> <b id="footerData">TUS DATOS SE GUARDAN EN ESTE DISPOSITIVO</b></footer>
+
+  <dialog id="createDialog">
+    <form id="createForm" method="dialog">
+      <div class="dialog-head"><div><p class="eyebrow">NUEVA COMPETICIÓN</p><h2>Configura tu torneo</h2></div><button type="button" class="close-btn" data-close="createDialog">×</button></div>
+      <label>Nombre del torneo<input id="tName" required maxlength="50" placeholder="Ej. Torneo de verano"></label>
+      <div class="form-grid">
+        <label>Número de equipos<input id="teamCount" type="number" min="2" max="64" value="8" required></label>
+        <label>Número de grupos<input id="groupCount" type="number" min="1" max="16" value="2" required></label>
+      </div>
+      <label>Equipos <span class="label-note">Un nombre por línea. Puedes editarlos después.</span><textarea id="teamNames" rows="5" placeholder="Equipo 1&#10;Equipo 2&#10;Equipo 3&#10;Equipo 4"></textarea></label>
+      <label>Sistema de puntuación
+        <select id="scoringMode">
+          <option value="standard">Fútbol tradicional: victoria / empate / derrota</option>
+          <option value="score">Puntos según el marcador: 3-2 = 3 y 2 puntos</option>
+        </select>
+      </label>
+      <div id="standardScoringFields" class="form-grid">
+        <label>Puntos por victoria<input id="winPoints" type="number" min="0" max="10" value="3"></label>
+        <label>Puntos por empate<input id="drawPoints" type="number" min="0" max="10" value="1"></label>
+      </div>
+      <label id="maxPointsField" hidden>Máximo de puntos para terminar un partido<input id="maxPoints" type="number" min="1" max="99" value="5"><span class="label-note">El partido termina cuando un equipo alcanza este marcador. El resultado también será la puntuación que suma cada equipo en la clasificación.</span></label>
+      <div class="tie-break-config">
+        <p class="field-heading">Criterios de desempate <span class="label-note">Se aplican en este orden cuando dos o más equipos tienen los mismos puntos.</span></p>
+        <div class="form-grid">
+          <label>Prioridad 1<select id="tieBreak1"><option value="h2h">Enfrentamiento directo</option><option value="gd" selected>Diferencia de goles/puntos</option><option value="gf">Goles/puntos a favor</option><option value="wins">Victorias</option><option value="name">Orden alfabético</option></select></label>
+          <label>Prioridad 2<select id="tieBreak2"><option value="h2h">Enfrentamiento directo</option><option value="gd">Diferencia de goles/puntos</option><option value="gf" selected>Goles/puntos a favor</option><option value="wins">Victorias</option><option value="name">Orden alfabético</option></select></label>
+        </div>
+        <label>Prioridad 3<select id="tieBreak3"><option value="h2h">Enfrentamiento directo</option><option value="gd">Diferencia de goles/puntos</option><option value="gf">Goles/puntos a favor</option><option value="wins" selected>Victorias</option><option value="name">Orden alfabético</option></select></label>
+      </div>
+      <label>Clasificados por grupo para eliminatorias<input id="qualifiers" type="number" min="0" max="16" value="2"><span class="label-note">Pon 0 si no habrá fase eliminatoria. No puede superar los equipos de cada grupo.</span></label>
+      <label id="fillField" hidden>Cómo completar el cuadro<select id="fillMode"><option value="best">Mejores no clasificados</option><option value="byes">Exentos en la primera ronda</option></select><span class="label-note" id="fillNote"></span></label>
+      <div class="dialog-actions"><button type="button" class="secondary-btn" data-close="createDialog">Cancelar</button><button class="primary-btn" type="submit">Crear torneo <span>→</span></button></div>
+      <p class="form-error" id="createError"></p>
+    </form>
+  </dialog>
+  <dialog id="scoreDialog">
+    <form id="scoreForm" method="dialog">
+      <div class="dialog-head"><div><p class="eyebrow">ACTUALIZAR MARCADOR</p><h2 id="scoreTitle">Resultado</h2></div><button type="button" class="close-btn" data-close="scoreDialog">×</button></div>
+      <div class="score-entry"><div><strong id="scoreHomeName"></strong><input id="scoreHome" type="number" min="0" max="99" required></div><span>—</span><div><strong id="scoreAwayName"></strong><input id="scoreAway" type="number" min="0" max="99" required></div></div>
+      <input id="scoreMatchId" type="hidden"><input id="scoreStage" type="hidden">
+      <div class="dialog-actions"><button type="button" class="secondary-btn" data-close="scoreDialog">Cancelar</button><button class="primary-btn" type="submit">Guardar resultado</button></div>
+    </form>
+  </dialog>
+  <dialog id="syncDialog">
+    <div class="dialog-head"><div><p class="eyebrow">SINCRONIZACIÓN</p><h2>Tus dispositivos</h2></div><button type="button" class="close-btn" data-close="syncDialog">×</button></div>
+    <form id="loginForm">
+      <p class="muted sync-text">Inicia sesión para tener los mismos torneos en todos tus dispositivos. Los que ya hay en este se añadirán a la nube.</p>
+      <label>Correo<input id="loginEmail" type="email" autocomplete="username" required></label>
+      <label>Contraseña<input id="loginPassword" type="password" autocomplete="current-password" required></label>
+      <p class="form-error" id="loginError" role="alert"></p>
+      <div class="dialog-actions"><button class="primary-btn" id="loginSubmit" type="submit">Iniciar sesión</button></div>
+    </form>
+    <div id="sessionPanel" hidden>
+      <p class="sync-text"><b id="sessionEmail"></b></p>
+      <p class="muted sync-text" id="sessionStatus"></p>
+      <p class="label-note">Al cerrar sesión, los torneos siguen guardados en este dispositivo.</p>
+      <div class="dialog-actions"><button type="button" class="secondary-btn" id="logoutBtn">Cerrar sesión</button></div>
+    </div>
+  </dialog>
+  <dialog id="shareDialog">
+    <div class="dialog-head"><div><p class="eyebrow">COMPARTIR</p><h2>Enlace de consulta</h2></div><button type="button" class="close-btn" data-close="shareDialog">×</button></div>
+    <div id="shareOff">
+      <p class="muted sync-text">Quien tenga el enlace verá este torneo y sus resultados en directo, sin registrarse. No podrá modificar nada.</p>
+      <div class="dialog-actions"><button type="button" class="primary-btn" id="shareEnable">Crear enlace</button></div>
+    </div>
+    <div id="shareOn" hidden>
+      <label>Cualquiera con este enlace puede consultar el torneo<input id="shareLink" readonly></label>
+      <div class="dialog-actions"><button type="button" class="secondary-btn" id="shareDisable">Dejar de compartir</button><button type="button" class="primary-btn" id="shareCopy">Copiar enlace</button></div>
+    </div>
+    <p class="label-note" id="shareMsg" role="status"></p>
+  </dialog>
+  <div id="notice" class="notice" role="status" hidden><span id="noticeText"></span><button class="close-btn" id="noticeClose" aria-label="Cerrar aviso">×</button></div>
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+  <script type="module" src="sync.js"></script>
+</body>
+</html>
