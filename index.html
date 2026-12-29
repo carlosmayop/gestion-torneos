@@ -30,7 +30,7 @@
       <div class="back-row"><button class="text-btn" id="backBtn">← Todos los torneos</button><span class="save-status" id="saveStatus">Guardado automáticamente</span></div>
       <div class="tournament-heading"><div><p class="eyebrow" id="tournamentMeta">COMPETICIÓN</p><h2 id="tournamentTitle"></h2></div><div class="heading-actions"><button class="secondary-btn" id="shareBtn" hidden>Compartir</button><button class="danger-ghost" id="deleteTournamentBtn">Eliminar</button></div></div>
       <nav class="tabs" aria-label="Secciones del torneo">
-        <button class="tab active" data-tab="overview">Resumen</button><button class="tab" data-tab="matches">Partidos</button><button class="tab" data-tab="table">Clasificación</button><button class="tab" data-tab="knockout">Eliminatorias</button><button class="tab" data-tab="results">Resultados</button>
+        <button class="tab active" data-tab="overview">Resumen</button><button class="tab" data-tab="upcoming">Próximos</button><button class="tab" data-tab="matches">Partidos</button><button class="tab" data-tab="table">Clasificación</button><button class="tab" data-tab="knockout">Eliminatorias</button><button class="tab" data-tab="results">Resultados</button>
       </nav>
       <div id="tabContent"></div>
     </section>
@@ -45,6 +45,7 @@
         <label>Número de equipos<input id="teamCount" type="number" min="2" max="64" value="8" required></label>
         <label>Número de grupos<input id="groupCount" type="number" min="1" max="16" value="2" required></label>
       </div>
+      <label>Número de campos<input id="courtCount" type="number" min="1" max="32" value="2" required><span class="label-note">Partidos que se pueden jugar a la vez. Se puede cambiar durante el torneo.</span></label>
       <label>Equipos <span class="label-note">Un nombre por línea. Puedes editarlos después.</span><textarea id="teamNames" rows="5" placeholder="Equipo 1&#10;Equipo 2&#10;Equipo 3&#10;Equipo 4"></textarea></label>
       <label>Sistema de puntuación
         <select id="scoringMode">

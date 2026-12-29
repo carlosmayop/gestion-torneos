@@ -33,7 +33,7 @@ function createTournament(data){
  names.sort(()=>Math.random()-.5).forEach((name,i)=>groups[i%data.groups].teams.push({id:uid(),name}));
  groups.forEach(g=>g.rounds=roundRobin(g.teams.map(x=>x.id)));
  const t={id:uid(),name:data.name,teams:names,groups,scoringMode:data.scoringMode||'standard',maxPoints:data.maxPoints||5,winPoints:data.win,drawPoints:data.draw,qualifiers:data.qualifiers,tieBreakers:data.tieBreakers||['gd','gf','wins'],fillMode:data.fillMode||'best',knockout:[],updated:Date.now()};
- tournaments.push(t);persist();showTournament(t.id);
+ setCourtCount(t,data.courts||2);tournaments.push(t);commit(t);showTournament(t.id);
 }
 const A_CODE=65;
 function teamName(t,id){return t.groups.flatMap(g=>g.teams).find(x=>x.id===id)?.name||'Por definir'}
@@ -89,7 +89,7 @@ function fillRandomGroupResults(t){
  allMatches(t).filter(m=>!completed(m)).forEach(m=>{
   [m.homeScore,m.awayScore]=randomMatchScore(t,t.maxPoints,true);
  });
- t.updated=Date.now();persist();renderTournament();
+ commit(t);renderTournament();
 }
 function playableMatches(round){return round.matches.filter(m=>m.home&&m.away&&!completed(m))}
 function fillRandomRoundResults(t,ri){
@@ -100,12 +100,134 @@ function fillRandomRoundResults(t,ri){
   m.roundName=round.name;
  });
  advanceWinners(t);
- t.updated=Date.now();persist();renderTournament();
+ commit(t);renderTournament();
 }
 function randomRoundButton(round,ri){
  if(round.matches.every(m=>m.bye||completed(m)))return '';
  const ready=playableMatches(round).length>0;
  return `<button class="secondary-btn round-random-btn" data-random-round="${ri}" ${ready?'':'disabled'}>${ready?'Generar resultados aleatorios':'Esperando a la ronda anterior'}</button>`;
+}
+// ---- Courts and order of play ----
+// t.courts=[{id,name,active,match}]: match is the id of the match being played there.
+// t.plan: ids of the pending group matches in playing order, computed for t.planCourts courts.
+// Everything here changes only after a user action, never while rendering, so that
+// two synchronized devices do not write different versions of the same tournament.
+const MAX_COURTS=32;
+const activeCourts=t=>(t.courts||[]).filter(c=>c.active);
+function newCourt(t){
+ const names=new Set((t.courts||[]).map(c=>c.name));let n=1;while(names.has(`Campo ${n}`))n++;
+ return {id:uid(),name:`Campo ${n}`,active:true,match:null};
+}
+function setCourtCount(t,count){t.courts=[];while(t.courts.length<count)t.courts.push(newCourt(t))}
+// Pending matches whose two teams are known: groups first, then the knockout rounds in order.
+function schedulable(t){
+ const pending=nextMatches(t);
+ return pending.length?pending:(t.knockout||[]).flatMap(playableMatches);
+}
+function courtMatches(t){
+ const byId=new Map(schedulable(t).map(m=>[m.id,m]));
+ return (t.courts||[]).filter(c=>c.active&&byId.has(c.match)).map(court=>({court,match:byId.get(court.match)}));
+}
+function waitingMatches(t){
+ const playing=new Set(courtMatches(t).map(x=>x.match.id)),list=schedulable(t).filter(m=>!playing.has(m.id));
+ if(!nextMatches(t).length)return list;
+ const order=new Map((t.plan||[]).map((id,i)=>[id,i]));
+ return list.map((m,i)=>[order.get(m.id)??order.size+i,m]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+}
+function upcomingMatches(t){return [...courtMatches(t).map(x=>x.match),...waitingMatches(t)]}
+// Frees the courts whose match has ended and gives each free court the next match in the order.
+function assignCourts(t){
+ if(!t.courts)return;
+ const valid=new Set(schedulable(t).map(m=>m.id)),returned=[];
+ t.courts.forEach(c=>{
+  if(!c.match||c.active&&valid.has(c.match))return;
+  if(valid.has(c.match))returned.push(c.match); // its court was closed: it goes back to the head of the queue
+  c.match=null;
+ });
+ const courts=activeCourts(t).length,pending=nextMatches(t);
+ if(!pending.length)t.plan=[];
+ else{
+  const known=new Set(t.plan||[]),playing=new Set(t.courts.map(c=>c.match));
+  if(t.planCourts!==courts||pending.some(m=>!known.has(m.id)&&!playing.has(m.id)))t.plan=buildPlan(t,Math.max(1,courts));
+  t.plan=[...returned,...t.plan.filter(id=>valid.has(id)&&!returned.includes(id))];
+ }
+ t.planCourts=courts;
+ const busy=new Set(courtMatches(t).flatMap(x=>[x.match.home,x.match.away]));
+ activeCourts(t).forEach(c=>{
+  if(c.match)return;
+  const next=waitingMatches(t).find(m=>!busy.has(m.home)&&!busy.has(m.away));if(!next)return;
+  c.match=next.id;busy.add(next.home).add(next.away);
+ });
+ t.plan=t.plan.filter(id=>!t.courts.some(c=>c.match===id));
+}
+// Order of the pending group matches. It looks for the lowest cost of:
+// - rest: with C courts, a team should have at least 2C matches between two of its own
+//   (less than C would mean playing two matches at the same time);
+// - balance: every group should advance in proportion to its size, so that all end together.
+function buildPlan(t,C){
+ const all=allMatches(t),onCourt=courtMatches(t).map(x=>x.match),busy=new Set(onCourt.map(m=>m.id));
+ const groupOf=new Map(t.groups.flatMap((g,gi)=>g.rounds.flat().map(m=>[m.id,gi])));
+ const total=t.groups.map(g=>g.rounds.flat().length),started=total.map(()=>0);
+ const done=all.filter(completed);[...done,...onCourt].forEach(m=>started[groupOf.get(m.id)]++);
+ const offset=done.length+onCourt.length,last0=new Map();
+ // Latest known matches, so that the plan also respects the rest of those who have just played.
+ const recent=[...done.filter(m=>m.doneAt).sort((a,b)=>a.doneAt-b.doneAt).slice(-2*C),...onCourt];
+ recent.forEach((m,i)=>{last0.set(m.home,i-recent.length);last0.set(m.away,i-recent.length)});
+ const rest=gap=>gap<C?100+10*(C-gap):gap<2*C?10+10*(2*C-gap)/C:0;
+ const lag=(g,k,pos)=>(pos+offset+.5)/all.length*total[g]-(k+.5); // >0: the group is late
+ const cost=order=>{
+  const last=new Map(last0),k=[...started];let sum=0;
+  order.forEach((m,pos)=>{
+   const g=groupOf.get(m.id),l=lag(g,k[g]++,pos);sum+=l*l;
+   for(const id of [m.home,m.away]){if(last.has(id))sum+=rest(pos-last.get(id));last.set(id,pos)}
+  });
+  return sum;
+ };
+ // Start from a greedy order...
+ const left=all.filter(m=>!completed(m)&&!busy.has(m.id)),order=[],last=new Map(last0),k=[...started];
+ while(left.length){
+  const pos=order.length;let best=0,bestScore=Infinity;
+  left.forEach((m,i)=>{
+   const g=groupOf.get(m.id),gaps=[m.home,m.away].map(id=>last.has(id)?pos-last.get(id):Infinity);
+   const score=rest(gaps[0])+rest(gaps[1])-3*lag(g,k[g],pos)+1e-3*i/all.length;
+   if(score<bestScore){best=i;bestScore=score}
+  });
+  const [m]=left.splice(best,1);order.push(m);k[groupOf.get(m.id)]++;last.set(m.home,pos);last.set(m.away,pos);
+ }
+ // ...and improve it by swapping or moving matches.
+ let current=cost(order);const n=order.length,tries=n<3?0:Math.min(12000,Math.round(2.5e6/n));
+ for(let i=0;i<tries&&current>0;i++){
+  const a=randomInt(0,n-1),b=randomInt(0,n-1);if(a===b)continue;
+  const swap=Math.random()<.6,move=(x,y)=>order.splice(y,0,order.splice(x,1)[0]);
+  if(swap)[order[a],order[b]]=[order[b],order[a]];else move(a,b);
+  const next=cost(order);
+  if(next<=current)current=next;
+  else if(swap)[order[a],order[b]]=[order[b],order[a]];else move(b,a);
+ }
+ return order.map(m=>m.id);
+}
+function commit(t){assignCourts(t);t.updated=Date.now();persist()}
+function matchInfo(t,m){
+ for(const g of t.groups){const i=g.rounds.findIndex(r=>r.includes(m));if(i>=0)return {label:`${g.name} · Jornada ${i+1}`,stage:'group'}}
+ return {label:t.knockout.find(r=>r.matches.includes(m))?.name||'',stage:'ko'};
+}
+let courtsOpen=false;
+function courtsPanelHTML(t){
+ if(VIEW_ID)return '';
+ return `<details class="panel courts-panel" ${courtsOpen?'open':''}><summary>Campos <span class="status">${activeCourts(t).length} DE ${t.courts.length} DISPONIBLES</span></summary><p class="muted">Si cierras un campo, su partido pasa a ser el siguiente de la lista.</p>${t.courts.map(c=>`<div class="court-row"><input type="text" maxlength="30" value="${esc(c.name)}" data-court-name="${c.id}" aria-label="Nombre del campo"><label class="court-toggle"><input type="checkbox" data-court-active="${c.id}" ${c.active?'checked':''}> Disponible</label><button class="danger-ghost" data-court-remove="${c.id}" aria-label="Quitar ${esc(c.name)}" ${t.courts.length===1?'disabled':''}>Quitar</button></div>`).join('')}<button class="secondary-btn" id="addCourt" ${t.courts.length>=MAX_COURTS?'disabled':''}>＋ Añadir campo</button></details>`;
+}
+function upcomingHTML(t){
+ if(!t.courts)return VIEW_ID?'<div class="result-empty">El orden de los partidos todavía no está disponible.</div>':`<div class="panel"><h3>¿Cuántos campos hay?</h3><p class="muted">Con este dato se reparten los partidos y se calcula el orden de juego. Después podrás añadir, cerrar o renombrar campos.</p><label class="fill-choice">Número de campos<input id="courtSetup" type="number" min="1" max="${MAX_COURTS}" value="2"></label><button class="primary-btn" id="courtSetupBtn">Organizar partidos →</button></div>`;
+ const playing=new Map(courtMatches(t).map(x=>[x.court.id,x.match])),waiting=waitingMatches(t),active=activeCourts(t);
+ const versus=m=>`<div class="up-teams"><b>${esc(teamName(t,m.home))}</b><span>vs</span><b>${esc(teamName(t,m.away))}</b></div>`;
+ const button=m=>`<button class="match-action" data-score="${m.id}" data-stage="${matchInfo(t,m).stage}">Añadir resultado</button>`;
+ if(!playing.size&&!waiting.length){
+  const text=!t.qualifiers?'No quedan partidos por jugar.':!t.knockout?.length?`La fase de grupos ha terminado.${VIEW_ID?'':' Genera el cuadro en la pestaña Eliminatorias para ver los siguientes partidos.'}`:t.knockout.at(-1).matches.every(completed)&&winnerOf(t.knockout.at(-1).matches[0])?`Torneo terminado. Campeón: ${teamName(t,winnerOf(t.knockout.at(-1).matches[0]))}.`:'No hay partidos con los dos equipos definidos. Revisa si alguna eliminatoria ha quedado en empate.';
+  return `<div class="result-empty">${esc(text)}</div>${courtsPanelHTML(t)}`;
+ }
+ // As many matches as twice the courts, and never fewer than 4.
+ const next=waiting.slice(0,Math.max(4,active.length*2)-playing.size);
+ return `${active.length?`<h3 class="up-heading">En juego</h3><div class="court-grid">${active.map(c=>{const m=playing.get(c.id);return `<div class="panel court-card ${m?'':'idle'}"><div class="court-head"><strong>${esc(c.name)}</strong>${m?`<span>${esc(matchInfo(t,m).label)}</span>`:''}</div>${m?versus(m)+button(m):`<p class="muted">${waiting.length?'Libre: los equipos de los siguientes partidos están jugando.':'Libre: no quedan partidos en espera.'}</p>`}</div>`}).join('')}</div>`:'<div class="result-empty">No hay ningún campo disponible.</div>'}<h3 class="up-heading">Siguientes</h3>${next.length?`<div class="match-list">${next.map((m,i)=>`<div class="up-row"><span class="up-order">${i+1}</span><div>${versus(m)}<small>${esc(matchInfo(t,m).label)}</small></div>${button(m)}</div>`).join('')}</div>`:'<div class="result-empty">No hay más partidos en espera.</div>'}${courtsPanelHTML(t)}`;
 }
 function renderTournament(){
  const t=current();if(!t)return showHome();
@@ -116,7 +238,9 @@ function renderTab(){
  const t=current(),root=$('#tabContent');if(!t)return;
  if(activeTab==='overview'){
   const matches=allMatches(t),played=matches.filter(completed).length;
-  root.innerHTML=`<div class="stats-grid"><div class="stat"><strong>${t.teams.length}</strong><span>Equipos</span></div><div class="stat"><strong>${t.groups.length}</strong><span>Grupos</span></div><div class="stat"><strong>${matches.length}</strong><span>Partidos</span></div><div class="stat"><strong>${played}</strong><span>Jugados</span></div></div><div class="group-grid">${t.groups.map(g=>`<div class="panel"><div class="group-title"><h3>${esc(g.name)}</h3><span class="status">${g.teams.length} EQUIPOS</span></div>${g.teams.map(x=>`<span class="team-chip">${esc(x.name)}</span>`).join('')}</div>`).join('')}</div><div class="two-col"><div class="panel"><h3>Próximos partidos</h3>${nextMatches(t).slice(0,4).map(m=>miniMatch(t,m)).join('')||'<p class="muted">No quedan partidos pendientes.</p>'}</div><div class="panel"><h3>Formato del torneo</h3><div class="mini-list">${t.scoringMode==='score'?`<div class="mini-item"><span>Sistema de puntuación</span><b>Puntos según marcador</b></div><div class="mini-item"><span>Final de cada partido</span><b>Al llegar a ${t.maxPoints} puntos</b></div>`:`<div class="mini-item"><span>Victoria</span><b>${t.winPoints} puntos</b></div><div class="mini-item"><span>Empate</span><b>${t.drawPoints} punto(s)</b></div>`}<div class="mini-item"><span>Clasificados por grupo</span><b>${t.qualifiers||'Sin eliminatorias'}</b></div>${fillOverview(t)}<div class="mini-item"><span>Desempates</span><b>${(t.tieBreakers||['gd','gf','wins']).map(tieBreakLabel).join(' → ')}</b></div></div></div></div>`;
+  root.innerHTML=`<div class="stats-grid"><div class="stat"><strong>${t.teams.length}</strong><span>Equipos</span></div><div class="stat"><strong>${t.groups.length}</strong><span>Grupos</span></div><div class="stat"><strong>${matches.length}</strong><span>Partidos</span></div><div class="stat"><strong>${played}</strong><span>Jugados</span></div></div><div class="group-grid">${t.groups.map(g=>`<div class="panel"><div class="group-title"><h3>${esc(g.name)}</h3><span class="status">${g.teams.length} EQUIPOS</span></div>${g.teams.map(x=>`<span class="team-chip">${esc(x.name)}</span>`).join('')}</div>`).join('')}</div><div class="two-col"><div class="panel"><h3>Próximos partidos</h3>${(t.courts?upcomingMatches(t):nextMatches(t)).slice(0,4).map(m=>miniMatch(t,m)).join('')||'<p class="muted">No quedan partidos pendientes.</p>'}</div><div class="panel"><h3>Formato del torneo</h3><div class="mini-list">${t.scoringMode==='score'?`<div class="mini-item"><span>Sistema de puntuación</span><b>Puntos según marcador</b></div><div class="mini-item"><span>Final de cada partido</span><b>Al llegar a ${t.maxPoints} puntos</b></div>`:`<div class="mini-item"><span>Victoria</span><b>${t.winPoints} puntos</b></div><div class="mini-item"><span>Empate</span><b>${t.drawPoints} punto(s)</b></div>`}${t.courts?`<div class="mini-item"><span>Campos disponibles</span><b>${activeCourts(t).length} de ${t.courts.length}</b></div>`:''}<div class="mini-item"><span>Clasificados por grupo</span><b>${t.qualifiers||'Sin eliminatorias'}</b></div>${fillOverview(t)}<div class="mini-item"><span>Desempates</span><b>${(t.tieBreakers||['gd','gf','wins']).map(tieBreakLabel).join(' → ')}</b></div></div></div></div>`;
+ }else if(activeTab==='upcoming'){
+  root.innerHTML=upcomingHTML(t);
  }else if(activeTab==='matches'){
   const pending=nextMatches(t).length;
   root.innerHTML=`<div class="panel test-tools"><div><h3>Resultados aleatorios</h3><p class="muted">${pending?'Rellena los partidos de grupo pendientes. No modifica resultados ya introducidos ni las eliminatorias.':'Todos los partidos de la fase de grupos tienen resultado.'}</p></div><button class="secondary-btn" id="randomGroups" ${pending?'':'disabled'}>Generar resultados de grupos</button></div>`+t.groups.map(g=>`<div class="panel"><div class="group-title"><h3>${esc(g.name)}</h3><span class="status">${g.rounds.length} JORNADAS</span></div>${g.rounds.map((round,i)=>`<div class="round-block"><div class="round-head"><h3>Jornada ${i+1}</h3><span>${round.filter(completed).length}/${round.length} partidos</span></div><div class="match-list">${round.map(m=>matchHTML(t,m,'group')).join('')||'<div class="result-empty">Jornada de descanso</div>'}</div></div>`).join('')}</div>`).join('');
@@ -139,8 +263,9 @@ function miniMatch(t,m){return `<div class="mini-item"><span>${esc(teamName(t,m.
 function matchHTML(t,m,stage){return `<div class="match-row"><span class="match-team">${esc(teamName(t,m.home))}</span><strong class="score ${completed(m)?'':'pending'}">${scoreText(m)}</strong><span class="match-team">${esc(teamName(t,m.away))}</span><button class="match-action" data-score="${m.id}" data-stage="${stage}">${completed(m)?'Editar':'Añadir resultado'}</button></div>`}
 function tableHTML(t,g){
  const rows=standings(t,g),qual=t.qualifiers;
- const pointsHeading=t.scoringMode==='score'?'PUNTOS':'PTS';
- return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Equipo</th><th>PJ</th><th>G</th><th>E</th><th>P</th><th>DG</th><th>${pointsHeading}</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td class="rank ${i<qual?'qualified':''}">${i+1}</td><td>${esc(r.name)} ${i<qual?'<span class="qualified">●</span>':''}</td><td>${r.pj}</td><td>${r.pg}</td><td>${r.pe}</td><td>${r.pp}</td><td>${r.gf-r.gc}</td><td class="points">${r.pts}</td></tr>`).join('')}</tbody></table></div>`;
+ // When points come from the score, wins, draws, losses and difference are not relevant.
+ if(t.scoringMode==='score')return `<div class="table-wrap"><table class="standings compact"><thead><tr><th>#</th><th>Equipo</th><th>PJ</th><th>PUNTOS</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td class="rank ${i<qual?'qualified':''}">${i+1}</td><td>${esc(r.name)} ${i<qual?'<span class="qualified">●</span>':''}</td><td>${r.pj}</td><td class="points">${r.pts}</td></tr>`).join('')}</tbody></table></div>`;
+ return `<div class="table-wrap"><table class="standings"><thead><tr><th>#</th><th>Equipo</th><th>PJ</th><th>G</th><th>E</th><th>P</th><th>DG</th><th>PTS</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td class="rank ${i<qual?'qualified':''}">${i+1}</td><td>${esc(r.name)} ${i<qual?'<span class="qualified">●</span>':''}</td><td>${r.pj}</td><td>${r.pg}</td><td>${r.pe}</td><td>${r.pp}</td><td>${r.gf-r.gc}</td><td class="points">${r.pts}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function resultRow(t,m,label){return `<div class="mini-item"><span><b>${esc(label)}</b> · ${esc(teamName(t,m.home))} – ${esc(teamName(t,m.away))}</span><b>${m.homeScore} – ${m.awayScore}</b></div>`}
 // Size of the bracket and how many places the direct qualifiers leave empty.
@@ -228,7 +353,7 @@ function advanceWinners(t){
 function releaseWinner(t,rounds,ri,i){
  const next=rounds[ri+1]?.matches[Math.floor(i/2)];if(!next)return [];
  const deleted=completed(next)?[resultLabel(t,rounds[ri+1],next),...releaseWinner(t,rounds,ri+1,Math.floor(i/2))]:[];
- next[i%2?'away':'home']=null;next.homeScore=next.awayScore=null;
+ next[i%2?'away':'home']=null;next.homeScore=next.awayScore=null;delete next.doneAt;
  return deleted;
 }
 function resultLabel(t,round,m){return `${round.name}: ${teamName(t,m.home)} ${m.homeScore} – ${m.awayScore} ${teamName(t,m.away)}`}
@@ -239,13 +364,14 @@ function confirmDeleted(deleted){
 function saveKnockoutScore(t,id,homeScore,awayScore){
  const rounds=structuredClone(t.knockout),ri=rounds.findIndex(r=>r.matches.some(x=>x.id===id));
  const i=rounds[ri].matches.findIndex(x=>x.id===id),m=rounds[ri].matches[i],before=winnerOf(m);
+ if(!completed(m))m.doneAt=Date.now();
  Object.assign(m,{homeScore,awayScore,roundName:rounds[ri].name});
  const deleted=winnerOf(m)===before?[]:releaseWinner(t,rounds,ri,i);
  if(!confirmDeleted(deleted))return false;
  t.knockout=rounds;advanceWinners(t);return true;
 }
 function saveGroupScore(t,m,homeScore,awayScore){
- dropProvisionalBracket(t);
+ dropProvisionalBracket(t);if(!completed(m))m.doneAt=Date.now();
  if(!t.knockout?.length){Object.assign(m,{homeScore,awayScore});return true}
  const previous={homeScore:m.homeScore,awayScore:m.awayScore};
  const same=(a,b)=>!!a.bye===!!b.bye&&[a.home,a.away].sort().join()===[b.home,b.away].sort().join();
@@ -297,9 +423,11 @@ $('#createForm').addEventListener('submit',e=>{
  $('#createError').textContent='';
  const scoringMode=$('#scoringMode').value,maxPoints=+$('#maxPoints').value;
  if(scoringMode==='score'&&(!Number.isInteger(maxPoints)||maxPoints<1||maxPoints>99)){return $('#createError').textContent='El máximo de puntos debe estar entre 1 y 99.'}
+ const courts=+$('#courtCount').value;
+ if(!Number.isInteger(courts)||courts<1||courts>MAX_COURTS){return $('#createError').textContent=`El número de campos debe estar entre 1 y ${MAX_COURTS}.`}
  const tieBreakers=[$('#tieBreak1').value,$('#tieBreak2').value,$('#tieBreak3').value];
  if(new Set(tieBreakers).size!==tieBreakers.length){return $('#createError').textContent='Selecciona criterios de desempate diferentes en cada prioridad.'}
- createTournament({name:$('#tName').value.trim(),count,groups,names,win:+$('#winPoints').value,draw:+$('#drawPoints').value,scoringMode,maxPoints,qualifiers:qual,tieBreakers,fillMode:$('#fillMode').value});
+ createTournament({name:$('#tName').value.trim(),count,groups,names,win:+$('#winPoints').value,draw:+$('#drawPoints').value,scoringMode,maxPoints,qualifiers:qual,tieBreakers,courts,fillMode:$('#fillMode').value});
  $('#createDialog').close();e.target.reset();
 });
 $('#teamCount').addEventListener('change',()=>{if(!$('#teamNames').value.trim())$('#teamNames').value=Array.from({length:Math.min(+$ ('#teamCount').value||8,64)},(_,i)=>`Equipo ${i+1}`).join('\n')});
@@ -333,13 +461,34 @@ $('#tabContent').addEventListener('click',e=>{
   const t=current(),ri=+randomRound.dataset.randomRound;
   if(confirm(`Se generarán marcadores aleatorios en los partidos pendientes de esta ronda (${t.knockout[ri].name}). Los resultados existentes se conservarán. ¿Continuar?`))fillRandomRoundResults(t,ri);
  }
- if(e.target.id==='generateKO'){const t=current(),choice=$('#fillModeChoice');if(choice)t.fillMode=choice.value;t.updated=Date.now();generateKnockout(t);renderTab()}
+ if(e.target.id==='generateKO'){const t=current(),choice=$('#fillModeChoice');if(choice)t.fillMode=choice.value;generateKnockout(t);advanceWinners(t);commit(t);renderTab()}
  if(e.target.id==='resetKO'&&confirm('¿Regenerar el cuadro? Se borrarán los resultados eliminatorios.')){
   // If the bracket needs filling, go back to the panel so the option can be changed.
-  const t=current();t.knockout=[];t.updated=Date.now();persist();
-  if(!fillChoiceHTML(t))generateKnockout(t);
+  const t=current();t.knockout=[];
+  if(!fillChoiceHTML(t)){generateKnockout(t);advanceWinners(t)}
+  commit(t);
   renderTab();
  }
+});
+$('#tabContent').addEventListener('click',e=>{
+ const t=current();if(!t)return;
+ if(e.target.id==='courtSetupBtn'){
+  const count=+$('#courtSetup').value;
+  if(!Number.isInteger(count)||count<1||count>MAX_COURTS)return alert(`El número de campos debe estar entre 1 y ${MAX_COURTS}.`);
+  setCourtCount(t,count);commit(t);renderTab();
+ }
+ if(e.target.id==='addCourt'){t.courts.push(newCourt(t));commit(t);renderTab()}
+ const remove=e.target.closest('[data-court-remove]');
+ if(remove&&t.courts.length>1){
+  const court=t.courts.find(c=>c.id===remove.dataset.courtRemove);if(!court||!confirm(`¿Quitar «${court.name}»? Si solo no está disponible ahora, basta con desmarcarlo.`))return;
+  court.active=false;assignCourts(t);t.courts=t.courts.filter(c=>c!==court);commit(t);renderTab();
+ }
+});
+$('#tabContent').addEventListener('toggle',e=>{if(e.target.matches('.courts-panel'))courtsOpen=e.target.open},true);
+$('#tabContent').addEventListener('change',e=>{
+ const field=e.target,court=current()?.courts?.find(c=>c.id===(field.dataset.courtName||field.dataset.courtActive));if(!court)return;
+ if(field.dataset.courtName){if(field.value.trim())court.name=field.value.trim()}else court.active=field.checked;
+ commit(current());renderTab();
 });
 $('#tabContent').addEventListener('change',e=>{
  const input=e.target.closest('[data-round-cap]');if(!input)return;
@@ -364,7 +513,7 @@ $('#scoreForm').addEventListener('submit',e=>{
  }
  const saved=stage==='ko'?saveKnockoutScore(t,id,homeScore,awayScore):saveGroupScore(t,m,homeScore,awayScore);
  if(!saved)return;
- t.updated=Date.now();persist();$('#scoreDialog').close();renderTournament();
+ commit(t);$('#scoreDialog').close();renderTournament();
 });
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;$('#installBtn').hidden=false});
 $('#installBtn').onclick=async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;$('#installBtn').hidden=true};

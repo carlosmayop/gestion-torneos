@@ -85,6 +85,16 @@ ACTUALIZAR cloud.js (opcional)
 npm install firebase esbuild
 npx esbuild cloud.src.js --bundle --format=esm --minify --target=es2020 --outfile=cloud.js
 
+CAMPOS Y PRÓXIMOS PARTIDOS
+- El número de campos se indica al crear el torneo. En la pestaña Próximos se pueden añadir, renombrar, cerrar o quitar en cualquier momento.
+- Cada campo disponible tiene un partido en juego. Al guardar su resultado entra el siguiente partido de la lista.
+- Se muestran el doble de partidos que campos disponibles (como mínimo 4), contando los que están en juego.
+- El orden reparte los partidos para que todos los grupos acaben más o menos a la vez: los grupos más grandes juegan más a menudo.
+- Un equipo nunca está en dos campos a la vez y se evita, si es posible, que juegue dos partidos seguidos.
+- El orden solo se recalcula si cambia el número de campos disponibles.
+- Al terminar los grupos y generar el cuadro aparecen los partidos de eliminatorias con los dos equipos conocidos.
+- En los torneos creados antes de esta versión, la pestaña pide primero el número de campos.
+
 COMPLETAR EL CUADRO
 - Si los clasificados no son 2, 4, 8, 16..., se elige cómo llegar al siguiente tamaño de cuadro. Se elige al crear el torneo y se puede cambiar antes de generar las eliminatorias.
 - Mejores no clasificados: entran los mejores equipos que se habían quedado fuera (primero por posición en su grupo).
