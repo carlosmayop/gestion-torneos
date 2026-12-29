@@ -135,76 +135,106 @@ function waitingMatches(t){
  return list.map((m,i)=>[order.get(m.id)??order.size+i,m]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
 }
 function upcomingMatches(t){return [...courtMatches(t).map(x=>x.match),...waitingMatches(t)]}
+// Round number of every group match, and the group it belongs to.
+function roundIndex(t){return new Map(t.groups.flatMap((g,gi)=>g.rounds.flatMap((r,ri)=>r.map(m=>[m.id,{group:gi,round:ri}]))))}
+const PLAN_VERSION=2; // 2: every group plays its rounds in order
 // Frees the courts whose match has ended and gives each free court the next match in the order.
 function assignCourts(t){
  if(!t.courts)return;
- const valid=new Set(schedulable(t).map(m=>m.id)),returned=[];
- t.courts.forEach(c=>{
-  if(!c.match||c.active&&valid.has(c.match))return;
-  if(valid.has(c.match))returned.push(c.match); // its court was closed: it goes back to the head of the queue
+ const valid=new Set(schedulable(t).map(m=>m.id)),where=roundIndex(t),returned=[],outdated=t.planVersion!==PLAN_VERSION;
+ const pending=nextMatches(t),playing=new Set(t.courts.map(c=>c.match));
+ // An order made by the previous version could have a round being played before an earlier one.
+ const early=id=>outdated&&where.has(id)&&pending.some(m=>!playing.has(m.id)&&where.get(m.id).group===where.get(id).group&&where.get(m.id).round<where.get(id).round);
+ const release=t.courts.filter(c=>c.match&&!(c.active&&valid.has(c.match)&&!early(c.match)));
+ release.forEach(c=>{
+  if(valid.has(c.match)&&!early(c.match))returned.push(c.match); // its court was closed: back to the head of the queue
   c.match=null;
  });
- const courts=activeCourts(t).length,pending=nextMatches(t);
+ const courts=activeCourts(t).length;
  if(!pending.length)t.plan=[];
  else{
-  const known=new Set(t.plan||[]),playing=new Set(t.courts.map(c=>c.match));
-  if(t.planCourts!==courts||pending.some(m=>!known.has(m.id)&&!playing.has(m.id)))t.plan=buildPlan(t,Math.max(1,courts));
+  const known=new Set([...(t.plan||[]),...t.courts.map(c=>c.match),...returned]);
+  if(outdated||t.planCourts!==courts||pending.some(m=>!known.has(m.id)))t.plan=buildPlan(t,Math.max(1,courts));
+  returned.sort((a,b)=>where.get(a).round-where.get(b).round);
   t.plan=[...returned,...t.plan.filter(id=>valid.has(id)&&!returned.includes(id))];
  }
- t.planCourts=courts;
+ t.planCourts=courts;t.planVersion=PLAN_VERSION;
  const busy=new Set(courtMatches(t).flatMap(x=>[x.match.home,x.match.away]));
  activeCourts(t).forEach(c=>{
   if(c.match)return;
-  const next=waitingMatches(t).find(m=>!busy.has(m.home)&&!busy.has(m.away));if(!next)return;
+  const waiting=waitingMatches(t),blocked=new Map(); // group -> first round that is still waiting
+  const next=waiting.find(m=>{
+   const w=where.get(m.id),free=!busy.has(m.home)&&!busy.has(m.away);
+   if(!w||!pending.length)return free;
+   if(!blocked.has(w.group))blocked.set(w.group,w.round);
+   return free&&w.round===blocked.get(w.group);
+  });
+  if(!next)return;
   c.match=next.id;busy.add(next.home).add(next.away);
  });
  t.plan=t.plan.filter(id=>!t.courts.some(c=>c.match===id));
 }
-// Order of the pending group matches. It looks for the lowest cost of:
+// Repeatable random numbers: two devices with the same tournament compute the same order.
+function seededRandom(text){
+ let a=0;for(const c of text)a=Math.imul(a^c.charCodeAt(0),2654435761)>>>0;
+ return ()=>{a=a+0x6D2B79F5|0;let x=Math.imul(a^a>>>15,1|a);x=x+Math.imul(x^x>>>7,61|x)^x;return ((x^x>>>14)>>>0)/4294967296};
+}
+// Order of the pending group matches. Each group always plays its rounds in order. Within that rule
+// it looks for the lowest cost of:
 // - rest: with C courts, a team should have at least 2C matches between two of its own
 //   (less than C would mean playing two matches at the same time);
 // - balance: every group should advance in proportion to its size, so that all end together.
 function buildPlan(t,C){
- const all=allMatches(t),onCourt=courtMatches(t).map(x=>x.match),busy=new Set(onCourt.map(m=>m.id));
- const groupOf=new Map(t.groups.flatMap((g,gi)=>g.rounds.flat().map(m=>[m.id,gi])));
+ const random=seededRandom(t.id),pick=n=>Math.floor(random()*n);
+ const all=allMatches(t),onCourt=courtMatches(t).map(x=>x.match),busy=new Set(onCourt.map(m=>m.id)),where=roundIndex(t);
  const total=t.groups.map(g=>g.rounds.flat().length),started=total.map(()=>0);
- const done=all.filter(completed);[...done,...onCourt].forEach(m=>started[groupOf.get(m.id)]++);
+ const done=all.filter(completed);[...done,...onCourt].forEach(m=>started[where.get(m.id).group]++);
  const offset=done.length+onCourt.length,last0=new Map();
  // Latest known matches, so that the plan also respects the rest of those who have just played.
  const recent=[...done.filter(m=>m.doneAt).sort((a,b)=>a.doneAt-b.doneAt).slice(-2*C),...onCourt];
  recent.forEach((m,i)=>{last0.set(m.home,i-recent.length);last0.set(m.away,i-recent.length)});
  const rest=gap=>gap<C?100+10*(C-gap):gap<2*C?10+10*(2*C-gap)/C:0;
  const lag=(g,k,pos)=>(pos+offset+.5)/all.length*total[g]-(k+.5); // >0: the group is late
- const cost=order=>{
-  const last=new Map(last0),k=[...started];let sum=0;
-  order.forEach((m,pos)=>{
-   const g=groupOf.get(m.id),l=lag(g,k[g]++,pos);sum+=l*l;
+ // An order is the sequence of groups (turns) plus the matches of each group, sorted by round (lists).
+ const lists=t.groups.map(g=>g.rounds.flat().filter(m=>!completed(m)&&!busy.has(m.id))),turns=[];
+ const cost=()=>{
+  const last=new Map(last0),k=[...started],used=total.map(()=>0);let sum=0;
+  for(let pos=0;pos<turns.length;pos++){
+   const g=turns[pos],m=lists[g][used[g]++],l=lag(g,k[g]++,pos);sum+=l*l;
    for(const id of [m.home,m.away]){if(last.has(id))sum+=rest(pos-last.get(id));last.set(id,pos)}
-  });
+  }
   return sum;
  };
+ const sameRound=(g,a,b)=>where.get(lists[g][a].id).round===where.get(lists[g][b].id).round;
  // Start from a greedy order...
- const left=all.filter(m=>!completed(m)&&!busy.has(m.id)),order=[],last=new Map(last0),k=[...started];
- while(left.length){
-  const pos=order.length;let best=0,bestScore=Infinity;
-  left.forEach((m,i)=>{
-   const g=groupOf.get(m.id),gaps=[m.home,m.away].map(id=>last.has(id)?pos-last.get(id):Infinity);
-   const score=rest(gaps[0])+rest(gaps[1])-3*lag(g,k[g],pos)+1e-3*i/all.length;
-   if(score<bestScore){best=i;bestScore=score}
+ const n=lists.reduce((sum,l)=>sum+l.length,0),used=total.map(()=>0),last=new Map(last0);
+ for(let pos=0;pos<n;pos++){
+  let best=null,bestScore=Infinity;
+  lists.forEach((list,g)=>{
+   for(let i=used[g];i<list.length&&sameRound(g,i,used[g]);i++){
+    const gap=id=>last.has(id)?rest(pos-last.get(id)):0;
+    const score=gap(list[i].home)+gap(list[i].away)-3*lag(g,started[g]+used[g],pos)+1e-3*g;
+    if(score<bestScore){best=[g,i];bestScore=score}
+   }
   });
-  const [m]=left.splice(best,1);order.push(m);k[groupOf.get(m.id)]++;last.set(m.home,pos);last.set(m.away,pos);
+  const [g,i]=best,list=lists[g],u=used[g]++;[list[u],list[i]]=[list[i],list[u]];
+  turns.push(g);last.set(list[u].home,pos);last.set(list[u].away,pos);
  }
- // ...and improve it by swapping or moving matches.
- let current=cost(order);const n=order.length,tries=n<3?0:Math.min(12000,Math.round(2.5e6/n));
+ // ...and improve it by exchanging turns, or matches of the same round.
+ let current=cost();const tries=n<3?0:Math.min(12000,Math.round(2.5e6/n));
  for(let i=0;i<tries&&current>0;i++){
-  const a=randomInt(0,n-1),b=randomInt(0,n-1);if(a===b)continue;
-  const swap=Math.random()<.6,move=(x,y)=>order.splice(y,0,order.splice(x,1)[0]);
-  if(swap)[order[a],order[b]]=[order[b],order[a]];else move(a,b);
-  const next=cost(order);
-  if(next<=current)current=next;
-  else if(swap)[order[a],order[b]]=[order[b],order[a]];else move(b,a);
+  let undo;const a=pick(n),b=pick(n),kind=random();
+  if(kind<.4){
+   const g=turns[a],list=lists[g],x=pick(list.length),y=pick(list.length);if(x===y||!sameRound(g,x,y))continue;
+   undo=()=>{[list[x],list[y]]=[list[y],list[x]]};undo();
+  }else{
+   if(turns[a]===turns[b])continue;
+   const move=(x,y)=>turns.splice(y,0,turns.splice(x,1)[0]);
+   if(kind<.75){undo=()=>{[turns[a],turns[b]]=[turns[b],turns[a]]};undo()}else{move(a,b);undo=()=>move(b,a)}
+  }
+  const next=cost();if(next<=current)current=next;else undo();
  }
- return order.map(m=>m.id);
+ const taken=total.map(()=>0);return turns.map(g=>lists[g][taken[g]++].id);
 }
 function commit(t){assignCourts(t);t.updated=Date.now();persist()}
 function matchInfo(t,m){
@@ -214,20 +244,23 @@ function matchInfo(t,m){
 let courtsOpen=false;
 function courtsPanelHTML(t){
  if(VIEW_ID)return '';
- return `<details class="panel courts-panel" ${courtsOpen?'open':''}><summary>Campos <span class="status">${activeCourts(t).length} DE ${t.courts.length} DISPONIBLES</span></summary><p class="muted">Si cierras un campo, su partido pasa a ser el siguiente de la lista.</p>${t.courts.map(c=>`<div class="court-row"><input type="text" maxlength="30" value="${esc(c.name)}" data-court-name="${c.id}" aria-label="Nombre del campo"><label class="court-toggle"><input type="checkbox" data-court-active="${c.id}" ${c.active?'checked':''}> Disponible</label><button class="danger-ghost" data-court-remove="${c.id}" aria-label="Quitar ${esc(c.name)}" ${t.courts.length===1?'disabled':''}>Quitar</button></div>`).join('')}<button class="secondary-btn" id="addCourt" ${t.courts.length>=MAX_COURTS?'disabled':''}>＋ Añadir campo</button></details>`;
+ return `<details class="panel up-panel courts-panel" ${courtsOpen?'open':''}><summary>Campos <span class="status">${activeCourts(t).length} DE ${t.courts.length} DISPONIBLES</span></summary><p class="muted">Si cierras un campo, su partido pasa a ser el siguiente de la lista.</p>${t.courts.map(c=>`<div class="court-row"><input type="text" maxlength="30" value="${esc(c.name)}" data-court-name="${c.id}" aria-label="Nombre del campo"><label class="court-toggle"><input type="checkbox" data-court-active="${c.id}" ${c.active?'checked':''}> Disponible</label><button class="danger-ghost" data-court-remove="${c.id}" aria-label="Quitar ${esc(c.name)}" ${t.courts.length===1?'disabled':''}>Quitar</button></div>`).join('')}<button class="secondary-btn" id="addCourt" ${t.courts.length>=MAX_COURTS?'disabled':''}>＋ Añadir campo</button></details>`;
 }
 function upcomingHTML(t){
  if(!t.courts)return VIEW_ID?'<div class="result-empty">El orden de los partidos todavía no está disponible.</div>':`<div class="panel"><h3>¿Cuántos campos hay?</h3><p class="muted">Con este dato se reparten los partidos y se calcula el orden de juego. Después podrás añadir, cerrar o renombrar campos.</p><label class="fill-choice">Número de campos<input id="courtSetup" type="number" min="1" max="${MAX_COURTS}" value="2"></label><button class="primary-btn" id="courtSetupBtn">Organizar partidos →</button></div>`;
  const playing=new Map(courtMatches(t).map(x=>[x.court.id,x.match])),waiting=waitingMatches(t),active=activeCourts(t);
  const versus=m=>`<div class="up-teams"><b>${esc(teamName(t,m.home))}</b><span>vs</span><b>${esc(teamName(t,m.away))}</b></div>`;
- const button=m=>`<button class="match-action" data-score="${m.id}" data-stage="${matchInfo(t,m).stage}">Añadir resultado</button>`;
  if(!playing.size&&!waiting.length){
   const text=!t.qualifiers?'No quedan partidos por jugar.':!t.knockout?.length?`La fase de grupos ha terminado.${VIEW_ID?'':' Genera el cuadro en la pestaña Eliminatorias para ver los siguientes partidos.'}`:t.knockout.at(-1).matches.every(completed)&&winnerOf(t.knockout.at(-1).matches[0])?`Torneo terminado. Campeón: ${teamName(t,winnerOf(t.knockout.at(-1).matches[0]))}.`:'No hay partidos con los dos equipos definidos. Revisa si alguna eliminatoria ha quedado en empate.';
   return `<div class="result-empty">${esc(text)}</div>${courtsPanelHTML(t)}`;
  }
  // As many matches as twice the courts, and never fewer than 4.
  const next=waiting.slice(0,Math.max(4,active.length*2)-playing.size);
- return `${active.length?`<h3 class="up-heading">En juego</h3><div class="court-grid">${active.map(c=>{const m=playing.get(c.id);return `<div class="panel court-card ${m?'':'idle'}"><div class="court-head"><strong>${esc(c.name)}</strong>${m?`<span>${esc(matchInfo(t,m).label)}</span>`:''}</div>${m?versus(m)+button(m):`<p class="muted">${waiting.length?'Libre: los equipos de los siguientes partidos están jugando.':'Libre: no quedan partidos en espera.'}</p>`}</div>`}).join('')}</div>`:'<div class="result-empty">No hay ningún campo disponible.</div>'}<h3 class="up-heading">Siguientes</h3>${next.length?`<div class="match-list">${next.map((m,i)=>`<div class="up-row"><span class="up-order">${i+1}</span><div>${versus(m)}<small>${esc(matchInfo(t,m).label)}</small></div>${button(m)}</div>`).join('')}</div>`:'<div class="result-empty">No hay más partidos en espera.</div>'}${courtsPanelHTML(t)}`;
+ const court=c=>{
+  const m=playing.get(c.id),info=m&&matchInfo(t,m);
+  return `<article class="court-card ${m?'':'idle'}"><header><strong>${esc(c.name)}</strong>${m?`<span>${esc(info.label)}</span>`:'<span>Libre</span>'}</header>${m?`${versus(m)}<button class="match-action" data-score="${m.id}" data-stage="${info.stage}">Añadir resultado</button>`:`<p>${waiting.length?'Esperando a que terminen de jugar los equipos de los siguientes partidos.':'No quedan partidos en espera.'}</p>`}</article>`;
+ };
+ return `<section class="panel up-panel"><div class="group-title"><h3>En juego</h3><span class="status">${playing.size} ${playing.size===1?'PARTIDO':'PARTIDOS'}</span></div>${active.length?`<div class="court-grid">${active.map(court).join('')}</div>`:'<div class="result-empty">No hay ningún campo disponible.</div>'}</section><section class="panel up-panel"><div class="group-title"><h3>Siguientes</h3><span class="status">${waiting.length} EN ESPERA</span></div>${next.length?`<ol class="up-list">${next.map((m,i)=>`<li><span class="up-order">${i+1}</span>${versus(m)}<small>${esc(matchInfo(t,m).label)}</small></li>`).join('')}</ol>`:'<div class="result-empty">No hay más partidos en espera.</div>'}</section>${courtsPanelHTML(t)}`;
 }
 function renderTournament(){
  const t=current();if(!t)return showHome();
@@ -450,7 +483,10 @@ $('#scoringMode').addEventListener('change',()=>{
 $$('[data-close]').forEach(b=>b.onclick=()=>$('#'+b.dataset.close).close());
 $('#backBtn').onclick=showHome;
 $('#deleteTournamentBtn').onclick=()=>{if(confirm('¿Eliminar este torneo y todos sus resultados?')){tournaments=tournaments.filter(t=>t.id!==currentId);window.dispatchEvent(new CustomEvent('tm:delete',{detail:currentId}));persist();showHome()}};
-$$('.tab').forEach(b=>b.addEventListener('click',()=>{activeTab=b.dataset.tab;renderTournament()}));
+$$('.tab').forEach(b=>b.addEventListener('click',()=>{activeTab=b.dataset.tab;
+ // Order made by a previous version: redo it. The result is the same on every device.
+ const t=current();if(activeTab==='upcoming'&&!VIEW_ID&&t?.courts&&t.planVersion!==PLAN_VERSION){assignCourts(t);persist()}
+ renderTournament()}));
 $('#tabContent').addEventListener('click',e=>{
  const score=e.target.closest('[data-score]');if(score)openScore(score.dataset.score,score.dataset.stage);
  if(e.target.id==='randomGroups'){

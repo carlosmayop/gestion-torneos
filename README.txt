@@ -89,6 +89,7 @@ CAMPOS Y PRÓXIMOS PARTIDOS
 - El número de campos se indica al crear el torneo. En la pestaña Próximos se pueden añadir, renombrar, cerrar o quitar en cualquier momento.
 - Cada campo disponible tiene un partido en juego. Al guardar su resultado entra el siguiente partido de la lista.
 - Se muestran el doble de partidos que campos disponibles (como mínimo 4), contando los que están en juego.
+- Cada grupo juega sus jornadas en orden: no empieza un partido de una jornada mientras quede en espera alguno de la anterior.
 - El orden reparte los partidos para que todos los grupos acaben más o menos a la vez: los grupos más grandes juegan más a menudo.
 - Un equipo nunca está en dos campos a la vez y se evita, si es posible, que juegue dos partidos seguidos.
 - El orden solo se recalcula si cambia el número de campos disponibles.

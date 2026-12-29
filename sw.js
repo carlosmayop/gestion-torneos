@@ -1,4 +1,4 @@
-const CACHE='tournament-manager-v9';
+const CACHE='tournament-manager-v10';
 const ASSETS=['./','./index.html','./styles.css','./app.js','./sync.js','./cloud.js','./firebase-config.js','./manifest.webmanifest','./icon.svg'];
 const TIMEOUT=3000;
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS.map(u=>new Request(u,{cache:'no-cache'})))))});
