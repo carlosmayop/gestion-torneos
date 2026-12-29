@@ -62,7 +62,8 @@ ALCANCE DEL PROTOTIPO
 - Crea grupos, calendario todos contra todos, jornadas y tabla de clasificación.
 - Guarda resultados de grupos y eliminatorias.
 - Permite configurar clasificados por grupo.
-- Para cruces de dos grupos, alterna clasificados de ambos grupos y empareja primero contra último.
+- Los cruces enfrentan a los mejores clasificados con los peores y separan todo lo posible a los primeros de grupo.
+- El primero y el segundo de un mismo grupo van en mitades opuestas del cuadro: solo pueden encontrarse en la final.
 - El cuadro solo se puede generar cuando han terminado todos los partidos de grupos.
 - En empate eliminatorio, introduce el marcador de desempate como resultado final.
 - Los grupos con número impar de equipos incluyen una jornada con descanso.
@@ -85,7 +86,7 @@ CUADRO ELIMINATORIO
 - Límites: 256 equipos, 64 grupos, 4000 partidos de grupo y 128 clasificados (64 partidos en la primera ronda).
 
 EDITAR RESULTADOS CON EL CUADRO YA GENERADO
-- Si el cambio altera quién se clasifica o quién avanza, el cuadro se actualiza y se borran solo los resultados que dependían de ello.
+- Si el cambio altera quién se clasifica o quién avanza, el cuadro se actualiza y se borran solo los resultados que dependían de ello. Los demás cruces no se mueven.
 - Antes de borrar se muestra la lista de resultados afectados. Si se cancela, no cambia nada.
 
 ACTUALIZAR cloud.js (opcional)
@@ -109,7 +110,7 @@ COMPLETAR EL CUADRO
 - Exentos: los mejores clasificados pasan la primera ronda sin jugar.
 - Si no quedan suficientes equipos sin clasificar, solo se pueden usar exentos.
 - Entre grupos se comparan la posición y después las medias por partido de puntos y criterios de desempate, porque puede haber grupos de distinto tamaño. El enfrentamiento directo no se aplica.
-- En estos cuadros se evita, si es posible, que dos equipos del mismo grupo se crucen en la primera ronda.
+- Con varios grupos se evita, si es posible, que dos equipos del mismo grupo se crucen en las primeras rondas.
 
 CRITERIOS DE DESEMPATE
 - Se configuran al crear el torneo, en tres prioridades ordenadas y sin repetir.

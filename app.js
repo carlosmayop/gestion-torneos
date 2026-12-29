@@ -331,29 +331,71 @@ function compareAcrossGroups(t,a,b){
  }
  return a.name.localeCompare(b.name);
 }
-// The qualifiers already make a complete bracket.
-function directFirstRound(t){
- const q=t.qualifiers,qualified=t.groups.map(g=>standings(t,g).slice(0,q).map(x=>x.id));
- let seeds=[];
- if(t.groups.length===2)for(let i=0;i<q;i++)seeds.push(qualified[0][i],qualified[1][i]);
- else seeds=qualified.flat();
- return seeds.slice(0,seeds.length/2).map((home,i)=>newMatch(home,seeds[seeds.length-1-i]));
-}
-// The bracket has empty places: fill them with the best remaining teams or with byes.
-function filledFirstRound(t,plan){
+// Teams that enter the bracket, best first: by position in their group and then by averages.
+// The first plan.total are the direct qualifiers; the rest, the ones that fill the empty places.
+function qualifiedRows(t,plan){
  const rows=t.groups.flatMap((g,gi)=>standings(t,g).map((r,pos)=>({...r,pos,group:gi}))).sort((a,b)=>compareAcrossGroups(t,a,b));
- const seeds=rows.slice(0,plan.total+(fillModeFor(t,plan)==='best'?plan.missing:0));
+ return rows.slice(0,plan.total+(plan.missing&&fillModeFor(t,plan)==='best'?plan.missing:0));
+}
+function firstRound(t){
+ const plan=bracketPlan(t.groups.length*t.qualifiers,t.teams.length);
+ if(plan.size<2)return [];
+ const seeds=qualifiedRows(t,plan).map((r,rank)=>({...r,rank})),byes=plan.size-seeds.length;
  // Standard seeding (1-8, 4-5, 2-7, 3-6): the best seeds get the byes and meet as late as possible.
  let order=[0];while(order.length<plan.size){const n=order.length*2;order=order.flatMap(x=>[x,n-1-x])}
- const pairs=[];for(let i=0;i<order.length;i+=2)pairs.push([seeds[order[i]],seeds[order[i+1]]]);
- // Avoid first-round matches between teams of the same group when a swap allows it.
- const clash=(a,b)=>a.group===b.group,played=pairs.filter(p=>p[1]);
- played.forEach(p=>{
-  if(!clash(...p))return;
-  const other=played.find(o=>o!==p&&!clash(p[0],o[1])&&!clash(o[0],p[1]));
-  if(other)[p[1],other[1]]=[other[1],p[1]];
- });
- return pairs.map(([a,b])=>b?newMatch(a.id,b.id):{...newMatch(a.id),bye:true});
+ const slot=[];order.forEach((rank,i)=>slot[rank]=i);
+ // Teams with the same position are exchanged among themselves to get, in this order of priority:
+ // 1) first and second of a group in opposite halves, so that they can only meet in the final;
+ // 2) group winners in their standard places; 3) byes for the best ones;
+ // 4) teams of the same group meeting as late as possible.
+ const lastRound=Math.log2(plan.size)-1,ranks=t.groups.map(()=>[]);
+ seeds.forEach((s,rank)=>ranks[s.group].push(rank));
+ const groupCost=g=>{
+  let sum=0;const list=ranks[g];
+  for(const rank of list)if(!seeds[rank].pos)sum+=1e7*Math.abs(seeds[rank].rank-rank);
+  for(const rank of list)if(rank<byes&&seeds[rank].rank>=byes)sum+=1e6*(1+seeds[rank].rank-byes);
+  for(let i=0;i<list.length;i++)for(let k=i+1;k<list.length;k++){
+   const a=list[i],b=list[k],round=31-Math.clz32(slot[a]^slot[b]); // round in which they would meet
+   if(round<lastRound)sum+=seeds[a].pos+seeds[b].pos===1?1e9:4**(lastRound-round);
+  }
+  return sum;
+ };
+ const swap=(a,b)=>{
+  const ga=seeds[a].group,gb=seeds[b].group;
+  if(ga!==gb){ranks[ga][ranks[ga].indexOf(a)]=b;ranks[gb][ranks[gb].indexOf(b)]=a}[seeds[a],seeds[b]]=[seeds[b],seeds[a]];
+ };
+ // Group winners are only moved if there is no other way to meet the first condition.
+ const improve=winners=>{for(let improved=true,pass=0;improved&&pass<20;pass++){
+  improved=false;
+  for(let a=0;a<seeds.length;a++)for(let b=a+1;b<seeds.length&&seeds[b].pos===seeds[a].pos;b++){
+   if(!winners&&!seeds[a].pos)continue;
+   const ga=seeds[a].group,gb=seeds[b].group,before=groupCost(ga)+groupCost(gb);swap(a,b);
+   if(groupCost(ga)+groupCost(gb)<before)improved=true;else swap(a,b);
+  }
+ }};
+ improve(false);if(ranks.some((r,g)=>groupCost(g)>=1e9))improve(true);
+ // Last resort for a first-round match inside a group: exchange its lower seed with that of another match.
+ const last=plan.size-1,clash=rank=>last-rank<seeds.length&&seeds[rank].group===seeds[last-rank].group;
+ const apart=()=>ranks.every((r,g)=>groupCost(g)<1e9),wasApart=apart();
+ for(let rank=byes;rank<plan.size/2;rank++){
+  if(!clash(rank))continue;
+  for(let d=1;d<plan.size/2;d++){
+   const other=[rank+d,rank-d].find(o=>{
+    if(o<byes||o>=plan.size/2)return false;
+    swap(last-rank,last-o);if(!clash(rank)&&!clash(o)&&(!wasApart||apart()))return true;
+    swap(last-rank,last-o);return false;
+   });
+   if(other!==undefined)break;
+  }
+ }
+ const first=[];
+ for(let i=0;i<order.length;i+=2){const a=seeds[order[i]],b=seeds[order[i+1]];first.push(b?newMatch(a.id,b.id):{...newMatch(a.id),bye:true})}
+ return first;
+}
+// Who takes each place of the bracket: "group-position" for direct qualifiers, plus the extra teams.
+function bracketPlaces(t){
+ const plan=bracketPlan(t.groups.length*t.qualifiers,t.teams.length),rows=qualifiedRows(t,plan);
+ return {direct:new Map(rows.slice(0,plan.total).map(r=>[`${r.group}-${r.pos}`,r.id])),extra:rows.slice(plan.total).map(r=>r.id)};
 }
 function fillChoiceHTML(t){
  const plan=bracketPlan(t.groups.length*t.qualifiers,t.teams.length);if(plan.size<2||!plan.missing)return '';
@@ -368,11 +410,6 @@ function generateKnockout(t){
  const q=t.qualifiers;if(!q||!allMatches(t).every(completed))return [];
  const first=firstRound(t);if(!first.length)return [];
  t.knockout=buildRounds(t,first);persist();
-}
-function firstRound(t){
- const plan=bracketPlan(t.groups.length*t.qualifiers,t.teams.length);
- if(plan.size<2)return [];
- return plan.missing?filledFirstRound(t,plan):directFirstRound(t);
 }
 function buildRounds(t,first){
  const rounds=[{name:roundName(first.length),matches:first,maxPoints:t.maxPoints}];
@@ -417,19 +454,24 @@ function saveGroupScore(t,m,homeScore,awayScore){
  dropProvisionalBracket(t);if(!completed(m))m.doneAt=Date.now();
  if(!t.knockout?.length){Object.assign(m,{homeScore,awayScore});return true}
  const previous={homeScore:m.homeScore,awayScore:m.awayScore};
- const same=(a,b)=>!!a.bye===!!b.bye&&[a.home,a.away].sort().join()===[b.home,b.away].sort().join();
- const before=firstRound(t);Object.assign(m,{homeScore,awayScore});const after=firstRound(t);
- if(before.every((x,i)=>same(x,after[i])))return true;
+ // Each place of the bracket keeps its position; only the team that takes it can change.
+ const before=bracketPlaces(t);Object.assign(m,{homeScore,awayScore});const after=bracketPlaces(t),replace=new Map();
+ before.direct.forEach((id,place)=>replace.set(id,after.direct.get(place)));
+ const incoming=after.extra.filter(id=>!before.extra.includes(id));
+ before.extra.forEach(id=>replace.set(id,after.extra.includes(id)?id:incoming.shift()));
+ if([...replace].every(([id,next])=>id===next))return true;
  let rounds=structuredClone(t.knockout),deleted=[];
- if(rounds[0].matches.length===after.length)rounds[0].matches.forEach((old,i)=>{
-  if(same(old,after[i]))return;
+ const teams=rounds[0].matches.flatMap(x=>x.bye?[x.home]:[x.home,x.away]);
+ if(teams.length===replace.size&&teams.every(id=>replace.has(id)))rounds[0].matches.forEach((old,i)=>{
+  const home=replace.get(old.home),away=old.bye?null:replace.get(old.away);
+  if(home===old.home&&away===old.away)return;
   if(completed(old))deleted.push(resultLabel(t,rounds[0],old));
   deleted.push(...releaseWinner(t,rounds,0,i));
-  rounds[0].matches[i]=after[i];
+  rounds[0].matches[i]={...newMatch(home,away),...(old.bye?{bye:true}:{})};
  });
- else{ // Bracket created by an older version with a different size: rebuild it.
+ else{ // The bracket does not match the previous standings (made by an older version): rebuild it.
   deleted=rounds.flatMap(r=>r.matches.filter(completed).map(x=>resultLabel(t,r,x)));
-  rounds=buildRounds(t,after);
+  rounds=buildRounds(t,firstRound(t));
  }
  if(!confirmDeleted(deleted)){Object.assign(m,previous);return false}
  t.knockout=rounds;advanceWinners(t);return true;
