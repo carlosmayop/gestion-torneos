@@ -77,6 +77,13 @@ MÁXIMO DE PUNTOS POR RONDA EN ELIMINATORIAS
 - Por defecto, cada ronda hereda el máximo definido al crear el torneo.
 - El máximo se puede cambiar antes de introducir resultados en esa ronda; al registrar el primer resultado queda bloqueado para proteger los marcadores guardados.
 
+CUADRO ELIMINATORIO
+- Las flechas indican a qué partido pasa cada ganador; se iluminan cuando el partido termina.
+- Pulsando un partido se añade o edita su resultado.
+- Se puede ver el cuadro completo o desde una ronda concreta, y cambiar el zoom o ajustarlo al ancho.
+- Con más de 16 partidos en la primera ronda, el cuadro se abre desde la ronda que se está jugando.
+- Límites: 256 equipos, 64 grupos, 4000 partidos de grupo y 128 clasificados (64 partidos en la primera ronda).
+
 EDITAR RESULTADOS CON EL CUADRO YA GENERADO
 - Si el cambio altera quién se clasifica o quién avanza, el cuadro se actualiza y se borran solo los resultados que dependían de ello.
 - Antes de borrar se muestra la lista de resultados afectados. Si se cancela, no cambia nada.

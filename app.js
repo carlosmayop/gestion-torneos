@@ -29,13 +29,17 @@ function roundRobin(ids){
 function allMatches(t){return t.groups.flatMap(g=>g.rounds.flat());}
 function createTournament(data){
  const names=data.names.slice(0,data.count);while(names.length<data.count)names.push(`Equipo ${names.length+1}`);
- const groups=Array.from({length:data.groups},(_,i)=>({name:`Grupo ${String.fromCharCode( A_CODE+i)}`,teams:[],rounds:[]}));
+ const groups=Array.from({length:data.groups},(_,i)=>({name:`Grupo ${groupLetter(i)}`,teams:[],rounds:[]}));
  names.sort(()=>Math.random()-.5).forEach((name,i)=>groups[i%data.groups].teams.push({id:uid(),name}));
  groups.forEach(g=>g.rounds=roundRobin(g.teams.map(x=>x.id)));
  const t={id:uid(),name:data.name,teams:names,groups,scoringMode:data.scoringMode||'standard',maxPoints:data.maxPoints||5,winPoints:data.win,drawPoints:data.draw,qualifiers:data.qualifiers,tieBreakers:data.tieBreakers||['gd','gf','wins'],fillMode:data.fillMode||'best',knockout:[],updated:Date.now()};
  setCourtCount(t,data.courts||2);tournaments.push(t);commit(t);showTournament(t.id);
 }
-const A_CODE=65;
+// A, B... Z, AA, AB...
+function groupLetter(i){return (i>=26?groupLetter(Math.floor(i/26)-1):'')+String.fromCharCode(65+i%26)}
+// The match limit keeps a tournament well below the 1 MiB that a cloud document can hold.
+const MAX_TEAMS=256,MAX_GROUPS=64,MAX_QUALIFIED=128,MAX_GROUP_MATCHES=4000;
+function groupMatchCount(count,groups){let sum=0;for(let i=0;i<groups;i++){const n=Math.floor(count/groups)+(i<count%groups?1:0);sum+=n*(n-1)/2}return sum}
 function teamName(t,id){return t.groups.flatMap(g=>g.teams).find(x=>x.id===id)?.name||'Por definir'}
 function standings(t,g){
  const rows=g.teams.map(team=>({id:team.id,name:team.name,pj:0,pg:0,pe:0,pp:0,gf:0,gc:0,pts:0}));
@@ -105,7 +109,7 @@ function fillRandomRoundResults(t,ri){
 function randomRoundButton(round,ri){
  if(round.matches.every(m=>m.bye||completed(m)))return '';
  const ready=playableMatches(round).length>0;
- return `<button class="secondary-btn round-random-btn" data-random-round="${ri}" ${ready?'':'disabled'}>${ready?'Generar resultados aleatorios':'Esperando a la ronda anterior'}</button>`;
+ return `<button class="secondary-btn round-random-btn" data-random-round="${ri}" title="${ready?'Generar resultados aleatorios en esta ronda':'Esperando a la ronda anterior'}" ${ready?'':'disabled'}>Aleatorios</button>`;
 }
 // ---- Courts and order of play ----
 // t.courts=[{id,name,active,match}]: match is the id of the match being played there.
@@ -268,6 +272,12 @@ function renderTournament(){
  $$('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===activeTab));renderTab();
 }
 function renderTab(){
+ // Rendering again must not lose the place in the bracket.
+ const box=$('.bracket-scroll'),place=box&&[box.scrollLeft,box.scrollTop];
+ drawTab();
+ if(place)$('.bracket-scroll')?.scrollTo(...place);
+}
+function drawTab(){
  const t=current(),root=$('#tabContent');if(!t)return;
  if(activeTab==='overview'){
   const matches=allMatches(t),played=matches.filter(completed).length;
@@ -434,7 +444,53 @@ function knockoutHTML(t){
  if(pending)return `<div class="panel"><h3>Fase eliminatoria</h3><p class="muted">Para generar los cruces, primero completa todos los partidos de la fase de grupos. ${pending===1?'Queda 1 partido':`Quedan ${pending} partidos`} por jugar.</p><p class="section-note">Clasificados por grupo: ${t.qualifiers}.</p><button class="primary-btn" id="generateKO" disabled>Generar eliminatorias →</button></div>`;
  if(!t.knockout?.length)return `<div class="panel"><h3>Fase eliminatoria</h3><p class="muted">La fase de grupos ha terminado. Ya puedes generar los cruces.</p>${fillChoiceHTML(t)}<button class="primary-btn" id="generateKO">Generar eliminatorias →</button></div>`;
  advanceWinners(t);persist();
- return `<div class="panel"><div class="group-title"><h3>Cuadro eliminatorio</h3><button class="secondary-btn" id="resetKO">Regenerar cuadro</button></div><p class="section-note">Los ganadores avanzan automáticamente a la siguiente ronda. Puedes ajustar el máximo de puntos de cada ronda antes de jugarla.</p><div class="bracket">${t.knockout.map((r,ri)=>`<div class="bracket-round"><h3>${esc(r.name)}</h3>${t.scoringMode==='score'?`<label class="round-cap-label">PUNTOS PARA GANAR<input class="round-cap-input" type="number" min="1" max="99" value="${r.maxPoints??t.maxPoints}" data-round-cap="${ri}" ${VIEW_ID||r.matches.some(completed)?'disabled':''}><span class="label-note">${r.matches.some(completed)?'Ronda ya iniciada':'Configúralo antes de jugar esta ronda'}</span></label>`:''}${randomRoundButton(r,ri)}${r.matches.map(m=>`<div class="bracket-match"><div class="bracket-team ${m.bye||completed(m)&&m.homeScore>m.awayScore?'winner':''}"><span>${esc(m.home?teamName(t,m.home):'Por definir')}</span><em>${m.homeScore??'—'}</em></div><div class="bracket-team ${completed(m)&&m.awayScore>m.homeScore?'winner':''}"><span>${esc(m.bye?'Exento':m.away?teamName(t,m.away):'Por definir')}</span><em>${m.awayScore??'—'}</em></div>${m.home&&m.away?`<button class="match-action" style="width:100%;border-radius:0" data-score="${m.id}" data-stage="ko">${completed(m)?'Editar resultado':'Añadir resultado'}</button>`:''}</div>`).join('')}</div>`).join('')}</div></div>`;
+ return bracketHTML(t);
+}
+// ---- Bracket drawing ----
+// view: from = first round shown (null: automatic); zoom = scale of the drawing.
+const BRACKET={card:204,gap:52,row:32,head:78,top:18};
+let bracketView={id:null,from:null,zoom:1};
+function bracketFrom(t){
+ if(bracketView.id!==t.id)bracketView={id:t.id,from:null,zoom:1};
+ if(bracketView.from!==null&&bracketView.from<t.knockout.length)return bracketView.from;
+ // A very tall first round is only useful while it is being played.
+ if(t.knockout[0].matches.length<=16)return 0;
+ const current=t.knockout.findIndex(r=>r.matches.some(m=>!m.bye&&!completed(m)));
+ return current<0?Math.max(0,t.knockout.length-4):current;
+}
+function bracketHTML(t){
+ const from=bracketFrom(t),rounds=t.knockout.slice(from),{card:W,gap:G,row:R,head:H,top}=BRACKET;
+ const n=rounds[0].matches.length,step=R*2+(n>16?16:30),width=(rounds.length+1)*W+rounds.length*G+4,height=H+top*2+n*step;
+ const x=c=>c*(W+G)+2,y=(c,i)=>H+top+(i+.5)*step*2**c; // vertical centre of match i in column c
+ const courts=new Map(courtMatches(t).map(o=>[o.match.id,o.court.name])),champion=winnerOf(rounds.at(-1).matches[0]);
+ const lines={off:'',on:''},arrow=(c,i,toY)=>{
+  const x1=x(c)+W,mid=x1+G/2-3;lines[winnerOf(rounds[c].matches[i])?'on':'off']+=`M${x1} ${y(c,i)}H${mid}V${toY}H${x(c+1)-7}`;
+ };
+ rounds.forEach((r,c)=>r.matches.forEach((m,i)=>arrow(c,i,c===rounds.length-1?y(c,i):y(c+1,Math.floor(i/2))+(i%2?R/2:-R/2))));
+ const team=(m,side)=>{
+  const id=m[side],bye=m.bye&&side==='away',name=id?teamName(t,id):bye?'Exento':'Por definir',score=m[side+'Score'];
+  return `<span class="bk-team ${id&&winnerOf(m)===id?'winner':''} ${id?'':'empty'} ${winnerOf(m)&&winnerOf(m)!==id?'loser':''}"><span>${esc(name)}</span><b>${score??''}</b></span>`;
+ };
+ const cell=(m,c,i)=>{
+  const open=m.home&&m.away&&!VIEW_ID,tag=open?'button':'div',court=courts.get(m.id);
+  const label=open?` data-score="${m.id}" data-stage="ko" title="${completed(m)?'Editar resultado':'Añadir resultado'}" aria-label="${completed(m)?'Editar resultado':'Añadir resultado'}: ${esc(teamName(t,m.home))} – ${esc(teamName(t,m.away))}"`:'';
+  return `<${tag} class="bk-match ${m.bye?'bye':''} ${m.home&&m.away&&!completed(m)?'ready':''}" style="left:${x(c)}px;top:${y(c,i)-R}px"${label}>${court?`<span class="bk-court">${esc(court)}</span>`:''}${team(m,'home')}${team(m,'away')}</${tag}>`;
+ };
+ const head=(r,c)=>{
+  const ri=from+c,played=r.matches.filter(m=>!m.bye),locked=VIEW_ID||r.matches.some(completed);
+  const cap=t.scoringMode==='score'?`<label class="bk-cap" title="${locked?'Ronda ya iniciada':'Puntos para ganar en esta ronda'}">A <input class="round-cap-input" type="number" min="1" max="99" value="${r.maxPoints??t.maxPoints}" data-round-cap="${ri}" aria-label="Puntos para ganar en ${esc(r.name)}" ${locked?'disabled':''}> puntos</label>`:'';
+  return `<div class="bk-head" style="left:${x(c)}px;width:${W}px"><div><strong>${esc(r.name)}</strong><small>${played.filter(completed).length}/${played.length}</small></div><div>${cap}${randomRoundButton(r,ri)}</div></div>`;
+ };
+ const options=t.knockout.map((r,i)=>`<button class="view-btn ${i===from?'active':''}" data-bracket-from="${i}" aria-pressed="${i===from}">${i===0?'Cuadro completo':'Desde '+esc(r.name.toLowerCase())}</button>`).slice(0,Math.max(1,t.knockout.length-1)).join('');
+ const zoom=Math.round(bracketView.zoom*100);
+ return `<div class="panel bracket-panel"><div class="group-title"><h3>Cuadro eliminatorio</h3><button class="secondary-btn" id="resetKO">Regenerar cuadro</button></div><p class="section-note">Pulsa un partido para añadir o editar su resultado. El ganador avanza siguiendo la flecha.</p><div class="bracket-tools"><div class="view-group">${options}</div><div class="view-group"><button class="view-btn" data-zoom="out" aria-label="Alejar" ${zoom<=30?'disabled':''}>−</button><span>${zoom}%</span><button class="view-btn" data-zoom="in" aria-label="Acercar" ${zoom>=150?'disabled':''}>＋</button><button class="view-btn" data-zoom="fit">Ajustar al ancho</button></div></div><div class="bracket-scroll" tabindex="0" role="region" aria-label="Cuadro eliminatorio"><div class="bracket" data-width="${width}" style="width:${width}px;height:${height}px;zoom:${bracketView.zoom}"><div class="bk-heads" style="height:${H}px">${rounds.map(head).join('')}<div class="bk-head" style="left:${x(rounds.length)}px;width:${W}px"><div><strong>Campeón</strong></div></div></div><svg class="bk-lines" width="${width}" height="${height}" aria-hidden="true"><defs>${['off','on'].map(k=>`<marker id="bk-${k}" class="${k}" viewBox="0 0 8 8" refX="2" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker>`).join('')}</defs>${['off','on'].map(k=>lines[k].split(/(?=M)/).filter(Boolean).map(d=>`<path class="${k}" d="${d}" marker-end="url(#bk-${k})"/>`).join('')).join('')}</svg>${rounds.map((r,c)=>r.matches.map((m,i)=>cell(m,c,i)).join('')).join('')}<div class="bk-champion ${champion?'won':''}" style="left:${x(rounds.length)}px;top:${y(rounds.length-1,0)-R}px"><span>🏆</span><b>${champion?esc(teamName(t,champion)):'Por decidir'}</b></div></div></div></div>`;
+}
+function setBracketZoom(action){
+ const box=$('.bracket-scroll'),steps=[.3,.4,.5,.6,.7,.8,.9,1,1.25,1.5],now=bracketView.zoom;
+ if(action==='fit')bracketView.zoom=Math.max(.3,Math.min(1,Math.floor((box.clientWidth-34)/$('.bracket').dataset.width*100)/100));
+ else bracketView.zoom=action==='in'?steps.find(z=>z>now+.001)??1.5:steps.findLast(z=>z<now-.001)??.3;
+ // Keep the same area in view.
+ const k=bracketView.zoom/now,left=box.scrollLeft*k,top=box.scrollTop*k;renderTab();$('.bracket-scroll').scrollTo(left,top);
 }
 function openScore(matchId,stage){
  const t=current();let m,group;
@@ -450,12 +506,14 @@ function openScore(matchId,stage){
 $('#createForm').addEventListener('submit',e=>{
  e.preventDefault();const count=+$('#teamCount').value,groups=+$('#groupCount').value,qual=+$('#qualifiers').value;
  const names=$('#teamNames').value.split('\n').map(x=>x.trim()).filter(Boolean);
- if(count<2||count>64||groups<1||groups>Math.min(16,count)){return $('#createError').textContent='Revisa el número de equipos y grupos.'}
+ if(count<2||count>MAX_TEAMS||groups<1||groups>Math.min(MAX_GROUPS,count)){return $('#createError').textContent='Revisa el número de equipos y grupos.'}
  const min=Math.floor(count/groups);if(qual>min){return $('#createError').textContent=`Con esta distribución, el máximo inicial recomendado es ${min} clasificados por grupo.`}
  if(groups>count){return $('#createError').textContent='No puede haber más grupos que equipos.'}
  $('#createError').textContent='';
  const scoringMode=$('#scoringMode').value,maxPoints=+$('#maxPoints').value;
  if(scoringMode==='score'&&(!Number.isInteger(maxPoints)||maxPoints<1||maxPoints>99)){return $('#createError').textContent='El máximo de puntos debe estar entre 1 y 99.'}
+ if(qual*groups>MAX_QUALIFIED){return $('#createError').textContent=`Como máximo pueden pasar ${MAX_QUALIFIED} equipos a las eliminatorias, y con esta configuración pasarían ${qual*groups}.`}
+ if(groupMatchCount(count,groups)>MAX_GROUP_MATCHES){return $('#createError').textContent=`Saldrían ${groupMatchCount(count,groups)} partidos de grupo. Usa más grupos para que sean menos.`}
  const courts=+$('#courtCount').value;
  if(!Number.isInteger(courts)||courts<1||courts>MAX_COURTS){return $('#createError').textContent=`El número de campos debe estar entre 1 y ${MAX_COURTS}.`}
  const tieBreakers=[$('#tieBreak1').value,$('#tieBreak2').value,$('#tieBreak3').value];
@@ -463,7 +521,7 @@ $('#createForm').addEventListener('submit',e=>{
  createTournament({name:$('#tName').value.trim(),count,groups,names,win:+$('#winPoints').value,draw:+$('#drawPoints').value,scoringMode,maxPoints,qualifiers:qual,tieBreakers,courts,fillMode:$('#fillMode').value});
  $('#createDialog').close();e.target.reset();
 });
-$('#teamCount').addEventListener('change',()=>{if(!$('#teamNames').value.trim())$('#teamNames').value=Array.from({length:Math.min(+$ ('#teamCount').value||8,64)},(_,i)=>`Equipo ${i+1}`).join('\n')});
+$('#teamCount').addEventListener('change',()=>{if(!$('#teamNames').value.trim())$('#teamNames').value=Array.from({length:Math.min(+$ ('#teamCount').value||8,MAX_TEAMS)},(_,i)=>`Equipo ${i+1}`).join('\n')});
 $('#newTournamentBtn').onclick=$('#emptyCreateBtn').onclick=()=>{$('#createError').textContent='';syncFillField();$('#createDialog').showModal()};
 // Only show the fill option when the qualifiers do not make a complete bracket.
 function syncFillField(){
@@ -508,6 +566,9 @@ $('#tabContent').addEventListener('click',e=>{
 });
 $('#tabContent').addEventListener('click',e=>{
  const t=current();if(!t)return;
+ const start=e.target.closest('[data-bracket-from]'),zoom=e.target.closest('[data-zoom]');
+ if(start){bracketView.from=+start.dataset.bracketFrom;renderTab();$('.bracket-scroll').scrollTo(0,0)}
+ if(zoom)setBracketZoom(zoom.dataset.zoom);
  if(e.target.id==='courtSetupBtn'){
   const count=+$('#courtSetup').value;
   if(!Number.isInteger(count)||count<1||count>MAX_COURTS)return alert(`El número de campos debe estar entre 1 y ${MAX_COURTS}.`);

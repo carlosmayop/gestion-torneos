@@ -42,8 +42,8 @@
       <div class="dialog-head"><div><p class="eyebrow">NUEVA COMPETICIÓN</p><h2>Configura tu torneo</h2></div><button type="button" class="close-btn" data-close="createDialog">×</button></div>
       <label>Nombre del torneo<input id="tName" required maxlength="50" placeholder="Ej. Torneo de verano"></label>
       <div class="form-grid">
-        <label>Número de equipos<input id="teamCount" type="number" min="2" max="64" value="8" required></label>
-        <label>Número de grupos<input id="groupCount" type="number" min="1" max="16" value="2" required></label>
+        <label>Número de equipos<input id="teamCount" type="number" min="2" max="256" value="8" required></label>
+        <label>Número de grupos<input id="groupCount" type="number" min="1" max="64" value="2" required></label>
       </div>
       <label>Número de campos<input id="courtCount" type="number" min="1" max="32" value="2" required><span class="label-note">Partidos que se pueden jugar a la vez. Se puede cambiar durante el torneo.</span></label>
       <label>Equipos <span class="label-note">Un nombre por línea. Puedes editarlos después.</span><textarea id="teamNames" rows="5" placeholder="Equipo 1&#10;Equipo 2&#10;Equipo 3&#10;Equipo 4"></textarea></label>
@@ -66,7 +66,7 @@
         </div>
         <label>Prioridad 3<select id="tieBreak3"><option value="h2h">Enfrentamiento directo</option><option value="gd">Diferencia de goles/puntos</option><option value="gf">Goles/puntos a favor</option><option value="wins" selected>Victorias</option><option value="name">Orden alfabético</option></select></label>
       </div>
-      <label>Clasificados por grupo para eliminatorias<input id="qualifiers" type="number" min="0" max="16" value="2"><span class="label-note">Pon 0 si no habrá fase eliminatoria. No puede superar los equipos de cada grupo.</span></label>
+      <label>Clasificados por grupo para eliminatorias<input id="qualifiers" type="number" min="0" max="128" value="2"><span class="label-note">Pon 0 si no habrá fase eliminatoria. No puede superar los equipos de cada grupo.</span></label>
       <label id="fillField" hidden>Cómo completar el cuadro<select id="fillMode"><option value="best">Mejores no clasificados</option><option value="byes">Exentos en la primera ronda</option></select><span class="label-note" id="fillNote"></span></label>
       <div class="dialog-actions"><button type="button" class="secondary-btn" data-close="createDialog">Cancelar</button><button class="primary-btn" type="submit">Crear torneo <span>→</span></button></div>
       <p class="form-error" id="createError"></p>
