@@ -46,33 +46,39 @@ function standings(t,g){
  const map=Object.fromEntries(rows.map(r=>[r.id,r]));
  g.rounds.flat().forEach(m=>{if(m.homeScore===null||m.awayScore===null)return;const h=map[m.home],a=map[m.away];h.pj++;a.pj++;h.gf+=m.homeScore;h.gc+=m.awayScore;a.gf+=m.awayScore;a.gc+=m.homeScore;if(m.homeScore>m.awayScore){h.pg++;a.pp++;if(t.scoringMode!=='score')h.pts+=t.winPoints}else if(m.homeScore<m.awayScore){a.pg++;h.pp++;if(t.scoringMode!=='score')a.pts+=t.winPoints}else{h.pe++;a.pe++;if(t.scoringMode!=='score'){h.pts+=t.drawPoints;a.pts+=t.drawPoints}}if(t.scoringMode==='score'){h.pts+=m.homeScore;a.pts+=m.awayScore}});
  const criteria=t.tieBreakers||['gd','gf','wins'];
- const headToHead=(a,b)=>{
-  let ap=0,bp=0,agf=0,bgf=0,agc=0,bgc=0;
-  g.rounds.flat().forEach(m=>{
-   if(!completed(m)||!((m.home===a.id&&m.away===b.id)||(m.home===b.id&&m.away===a.id)))return;
-   if(m.home===a.id){agf+=m.homeScore;agc+=m.awayScore;bgf+=m.awayScore;bgc+=m.homeScore}
-   else{agf+=m.awayScore;agc+=m.homeScore;bgf+=m.homeScore;bgc+=m.awayScore}
-   if(t.scoringMode==='score'){
-    if(m.home===a.id){ap+=m.homeScore;bp+=m.awayScore}else{ap+=m.awayScore;bp+=m.homeScore}
-   }else if(m.homeScore>m.awayScore){if(m.home===a.id)ap+=t.winPoints;else bp+=t.winPoints}
-   else if(m.homeScore<m.awayScore){if(m.home===a.id)bp+=t.winPoints;else ap+=t.winPoints}
-   else{ap+=t.drawPoints;bp+=t.drawPoints}
-  });
-  return {points:bp-ap,diff:(bgf-bgc)-(agf-agc),for:bgf-agf};
+ const values={gd:r=>r.gf-r.gc,gf:r=>r.gf,wins:r=>r.pg};
+ // Teams with the same value stay together; the groups are returned from best to worst.
+ const split=(list,compare)=>{
+  const sorted=[...list].sort(compare),out=[];
+  sorted.forEach((r,i)=>{if(i&&compare(sorted[i-1],r)===0)out.at(-1).push(r);else out.push([r])});
+  return out;
  };
- return rows.sort((a,b)=>{
-  if(b.pts!==a.pts)return b.pts-a.pts;
-  for(const criterion of criteria){
-   let result=0;
-   if(criterion==='h2h'){const h=headToHead(a,b);result=h.points||h.diff||h.for}
-   else if(criterion==='gd')result=(b.gf-b.gc)-(a.gf-a.gc);
-   else if(criterion==='gf')result=b.gf-a.gf;
-   else if(criterion==='wins')result=b.pg-a.pg;
-   else if(criterion==='name')result=a.name.localeCompare(b.name);
-   if(result!==0)return result;
+ // Head-to-head: a small league with only the matches between the tied teams. Comparing them in pairs
+ // would not give a valid order when A beats B, B beats C and C beats A.
+ const headToHead=list=>{
+  const mini=new Map(list.map(r=>[r.id,{pts:0,gf:0,gc:0}]));
+  g.rounds.flat().forEach(m=>{
+   const h=mini.get(m.home),a=mini.get(m.away);if(!h||!a||!completed(m))return;
+   h.gf+=m.homeScore;h.gc+=m.awayScore;a.gf+=m.awayScore;a.gc+=m.homeScore;
+   if(t.scoringMode==='score'){h.pts+=m.homeScore;a.pts+=m.awayScore}
+   else if(m.homeScore>m.awayScore)h.pts+=t.winPoints;
+   else if(m.homeScore<m.awayScore)a.pts+=t.winPoints;
+   else{h.pts+=t.drawPoints;a.pts+=t.drawPoints}
+  });
+  return split(list,(x,y)=>{const a=mini.get(x.id),b=mini.get(y.id);return b.pts-a.pts||(b.gf-b.gc)-(a.gf-a.gc)||b.gf-a.gf});
+ };
+ const byName=(a,b)=>a.name.localeCompare(b.name);
+ const untie=(list,level)=>{
+  if(list.length<2)return list;
+  const criterion=criteria[level];if(!criterion||criterion==='name')return [...list].sort(byName);
+  if(criterion==='h2h'){
+   const parts=headToHead(list);
+   // If it separates some of them, it is applied again among those that are still tied.
+   return parts.flatMap(p=>untie(p,parts.length>1?level:level+1));
   }
-  return a.name.localeCompare(b.name);
- });
+  return split(list,(a,b)=>values[criterion](b)-values[criterion](a)).flatMap(p=>untie(p,level+1));
+ };
+ return split(rows,(a,b)=>b.pts-a.pts).flatMap(p=>untie(p,0));
 }
 function tieBreakLabel(key){return ({h2h:'Directo',gd:'Diferencia',gf:'A favor',wins:'Victorias',name:'Alfabético'})[key]||key}
 function completed(m){return m.homeScore!==null&&m.awayScore!==null}
@@ -80,6 +86,7 @@ function scoreText(m){return completed(m)?`${m.homeScore} – ${m.awayScore}`:'P
 function randomInt(min,max){return Math.floor(Math.random()*(max-min+1))+min}
 function randomMatchScore(t,cap,allowDraw=true){
  if(t.scoringMode==='score'){
+  if(allowDraw&&Math.random()<.2){const goals=randomInt(0,Math.max(0,cap-1));return [goals,goals]}
   const winnerHome=Math.random()<0.5,loser=randomInt(0,Math.max(0,cap-1));
   return winnerHome?[cap,loser]:[loser,cap];
  }
@@ -281,7 +288,7 @@ function drawTab(){
  const t=current(),root=$('#tabContent');if(!t)return;
  if(activeTab==='overview'){
   const matches=allMatches(t),played=matches.filter(completed).length;
-  root.innerHTML=`<div class="stats-grid"><div class="stat"><strong>${t.teams.length}</strong><span>Equipos</span></div><div class="stat"><strong>${t.groups.length}</strong><span>Grupos</span></div><div class="stat"><strong>${matches.length}</strong><span>Partidos</span></div><div class="stat"><strong>${played}</strong><span>Jugados</span></div></div><div class="group-grid">${t.groups.map(g=>`<div class="panel"><div class="group-title"><h3>${esc(g.name)}</h3><span class="status">${g.teams.length} EQUIPOS</span></div>${g.teams.map(x=>`<span class="team-chip">${esc(x.name)}</span>`).join('')}</div>`).join('')}</div><div class="two-col"><div class="panel"><h3>Próximos partidos</h3>${(t.courts?upcomingMatches(t):nextMatches(t)).slice(0,4).map(m=>miniMatch(t,m)).join('')||'<p class="muted">No quedan partidos pendientes.</p>'}</div><div class="panel"><h3>Formato del torneo</h3><div class="mini-list">${t.scoringMode==='score'?`<div class="mini-item"><span>Sistema de puntuación</span><b>Puntos según marcador</b></div><div class="mini-item"><span>Final de cada partido</span><b>Al llegar a ${t.maxPoints} puntos</b></div>`:`<div class="mini-item"><span>Victoria</span><b>${t.winPoints} puntos</b></div><div class="mini-item"><span>Empate</span><b>${t.drawPoints} punto(s)</b></div>`}${t.courts?`<div class="mini-item"><span>Campos disponibles</span><b>${activeCourts(t).length} de ${t.courts.length}</b></div>`:''}<div class="mini-item"><span>Clasificados por grupo</span><b>${t.qualifiers||'Sin eliminatorias'}</b></div>${fillOverview(t)}<div class="mini-item"><span>Desempates</span><b>${(t.tieBreakers||['gd','gf','wins']).map(tieBreakLabel).join(' → ')}</b></div></div></div></div>`;
+  root.innerHTML=`<div class="stats-grid"><div class="stat"><strong>${t.teams.length}</strong><span>Equipos</span></div><div class="stat"><strong>${t.groups.length}</strong><span>Grupos</span></div><div class="stat"><strong>${matches.length}</strong><span>Partidos</span></div><div class="stat"><strong>${played}</strong><span>Jugados</span></div></div><div class="group-grid">${t.groups.map(g=>`<div class="panel"><div class="group-title"><h3>${esc(g.name)}</h3><span class="status">${g.teams.length} EQUIPOS</span></div>${g.teams.map(x=>`<span class="team-chip">${esc(x.name)}</span>`).join('')}</div>`).join('')}</div><div class="two-col"><div class="panel"><h3>Próximos partidos</h3>${(t.courts?upcomingMatches(t):nextMatches(t)).slice(0,4).map(m=>miniMatch(t,m)).join('')||'<p class="muted">No quedan partidos pendientes.</p>'}</div><div class="panel"><h3>Formato del torneo</h3><div class="mini-list">${t.scoringMode==='score'?`<div class="mini-item"><span>Sistema de puntuación</span><b>Puntos según marcador</b></div><div class="mini-item"><span>Final de cada partido</span><b>Al llegar a ${t.maxPoints} puntos (o empate en grupos)</b></div>`:`<div class="mini-item"><span>Victoria</span><b>${t.winPoints} puntos</b></div><div class="mini-item"><span>Empate</span><b>${t.drawPoints} punto(s)</b></div>`}${t.courts?`<div class="mini-item"><span>Campos disponibles</span><b>${activeCourts(t).length} de ${t.courts.length}</b></div>`:''}<div class="mini-item"><span>Clasificados por grupo</span><b>${t.qualifiers||'Sin eliminatorias'}</b></div>${fillOverview(t)}<div class="mini-item"><span>Desempates</span><b>${(t.tieBreakers||['gd','gf','wins']).map(tieBreakLabel).join(' → ')}</b></div></div></div></div>`;
  }else if(activeTab==='upcoming'){
   root.innerHTML=upcomingHTML(t);
  }else if(activeTab==='matches'){
@@ -645,8 +652,10 @@ $('#scoreForm').addEventListener('submit',e=>{
  if(t.scoringMode==='score'){
   const round=stage==='ko'?t.knockout.find(r=>r.matches.includes(m)):null;
   const cap=stage==='ko'?(round.maxPoints??t.maxPoints):t.maxPoints;
-  if(homeScore>cap||awayScore>cap||Math.max(homeScore,awayScore)!==cap){
-   alert(`Este partido termina cuando un equipo alcanza ${cap} puntos. El marcador debe tener ese máximo en uno de los dos equipos.`);
+  // Group matches can also end in a draw without anyone reaching the maximum (1-1 when playing to 2).
+  const draw=stage==='group'&&homeScore===awayScore;
+  if(homeScore>cap||awayScore>cap||Math.max(homeScore,awayScore)!==cap&&!draw){
+   alert(stage==='group'?`Un equipo debe llegar a ${cap} puntos o el partido debe acabar en empate. Ningún equipo puede pasar de ${cap}.`:`Este partido termina cuando un equipo alcanza ${cap} puntos. El marcador debe tener ese máximo en uno de los dos equipos.`);
    return;
   }
  }

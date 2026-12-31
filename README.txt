@@ -71,7 +71,8 @@ ALCANCE DEL PROTOTIPO
 SISTEMAS DE PUNTUACIÓN
 - Tradicional: suma puntos por victoria/empate.
 - Por marcador: cada equipo suma a la clasificación los puntos anotados en el resultado (ej. 3-2 suma 3 y 2).
-- En el modo por marcador, cada partido (fase de grupos y eliminatorias) debe terminar exactamente cuando un equipo alcanza el límite configurado (ej. 5-3). El sistema valida ese límite.
+- En el modo por marcador, un partido termina cuando un equipo alcanza el límite configurado (ej. 5-3). El sistema valida ese límite.
+- En la fase de grupos se admiten además empates sin llegar al límite (ej. 1-1 con un máximo de 2). En las eliminatorias, no.
 
 MÁXIMO DE PUNTOS POR RONDA EN ELIMINATORIAS
 - En la fase eliminatoria se puede configurar un límite de puntos independiente para cada ronda.
@@ -116,7 +117,7 @@ CRITERIOS DE DESEMPATE
 - Se configuran al crear el torneo, en tres prioridades ordenadas y sin repetir.
 - Opciones: enfrentamiento directo, diferencia de goles/puntos, goles/puntos a favor, victorias y orden alfabético.
 - Los puntos de la clasificación siguen siendo el criterio principal. Los criterios configurados se aplican cuando hay igualdad de puntos.
-- En enfrentamiento directo se compara el rendimiento entre los dos equipos empatados en sus partidos entre sí.
+- En enfrentamiento directo se hace una miniliga con los partidos entre todos los equipos empatados: puntos, diferencia y goles/puntos a favor. Si separa a algunos, se repite entre los que sigan empatados; si no separa a nadie, se pasa al siguiente criterio.
 
 HERRAMIENTA DE PRUEBAS (v6)
 - En la pestaña Partidos hay un botón que genera marcadores aleatorios solo para los partidos de grupo pendientes.
